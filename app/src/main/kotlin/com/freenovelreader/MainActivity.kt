@@ -274,6 +274,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     pageEnd = 0
                     pageHistory.clear()
                     pageHistory.add(0)
+                    restoreBookProgress()
                     save()
                     reader()
                     Toast.makeText(this, "已导入：$book", Toast.LENGTH_SHORT).show()
@@ -922,14 +923,40 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         body.post { drawPage() }
     }
 
+    private fun bookProgressKey(): String {
+        return "book_progress_" + (book + "|" + novel.length + "|" + novel.hashCode()).hashCode()
+    }
+
     private fun save() {
         val history = JSONArray()
         pageHistory.forEach { history.put(it) }
+        val safePos = pos.coerceIn(0, novel.length)
         pref.edit()
             .putString("book", book)
-            .putInt("pos", pos.coerceIn(0, novel.length))
+            .putInt("pos", safePos)
             .putString("page_history", history.toString())
+            .putInt(bookProgressKey() + "_pos", safePos)
+            .putString(bookProgressKey() + "_history", history.toString())
             .apply()
+    }
+
+    private fun restoreBookProgress() {
+        val key = bookProgressKey()
+        pos = pref.getInt(key + "_pos", 0).coerceIn(0, novel.length)
+        pageHistory.clear()
+        try {
+            val saved = JSONArray(pref.getString(key + "_history", "[]") ?: "[]")
+            for (i in 0 until saved.length()) {
+                val offset = saved.optInt(i, -1)
+                if (offset in 0..novel.length) pageHistory.add(offset)
+            }
+        } catch (_: Exception) {
+            pageHistory.clear()
+        }
+        if (pageHistory.isEmpty() || pageHistory.last() != pos) {
+            pageHistory.clear()
+            pageHistory.add(pos)
+        }
     }
 
     private fun startReadingSession() {
