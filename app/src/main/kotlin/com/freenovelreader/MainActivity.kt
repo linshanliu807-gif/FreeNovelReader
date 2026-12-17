@@ -617,7 +617,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         if (pos >= novel.length) {
-            if (currentWebUrl != null && (!webNextUrl.isNullOrBlank() || webChapterUrls.indexOf(currentWebUrl) in 0 until (webChapterUrls.size - 1))) {
+            if (currentWebUrl != null && (!webNextUrl.isNullOrBlank() || (currentWebUrl?.let { webChapterUrls.indexOf(it) } ?: -1) in 0 until (webChapterUrls.size - 1))) {
                 loadNextWebChapter()
             } else {
                 stopAutoFlip()
@@ -683,7 +683,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (boundary > speechOffset + 500) end = boundary + 1
         val part = speechText.substring(speechOffset, end).trim()
         speechOffset = end
-        tts?.speak(part, TextToSpeech.QUEUE_FLUSH, null, "reader-chunk")
+        val result = tts?.speak(part, TextToSpeech.QUEUE_FLUSH, null, "reader-chunk") ?: TextToSpeech.ERROR
+        if (result == TextToSpeech.ERROR) {
+            speechActive = false
+            updateControls()
+            Toast.makeText(this, "系统语音引擎未能开始朗读，请检查中文语音数据。", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun stopSpeech() {
@@ -1094,7 +1099,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun loadNextWebChapter() {
-        val index = webChapterUrls.indexOf(currentWebUrl)
+        val index = currentWebUrl?.let { webChapterUrls.indexOf(it) } ?: -1
         val next = if (index >= 0) webChapterUrls.getOrNull(index + 1) else webNextUrl
         if (next.isNullOrBlank()) {
             Toast.makeText(this, "当前目录没有下一章。可先打开目录页重新读取章节列表。", Toast.LENGTH_LONG).show()
@@ -1115,7 +1120,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun extractChapterLinks(doc: Document): List<Pair<String,String>> {
-        val chapterPattern = Regex("(第\\s*[零〇一二三四五六七八九十百千万两0-9]{1,8}\\s*[章节回卷篇部]|序章|楔子|终章|番外|chapter\\s*\\\\d+)", RegexOption.IGNORE_CASE)
+        val chapterPattern = Regex("(第\\s*[零〇一二三四五六七八九十百千万两0-9]{1,8}\\s*[章节回卷篇部]|序章|楔子|终章|番外|chapter\\s*\\d+)", RegexOption.IGNORE_CASE)
         val excluded = Regex("(上一章|下一章|上一页|下一页|返回目录|目录|收藏|下载)", RegexOption.IGNORE_CASE)
         return doc.select("a[href]").mapNotNull { link ->
             val title = link.text().replace(Regex("\\s+"), " ").trim()
@@ -1188,9 +1193,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val title = doc.select("h1").firstOrNull()?.text()?.takeIf { it.isNotBlank() } ?: doc.title()
         val cleaned = doc.clone()
         cleaned.select("script,style,noscript,iframe,svg,canvas,form,button,input,nav,header,footer,aside,ins").remove()
-        cleaned.select("[class*=advert i], [id*=advert i], [class*=banner i], [id*=banner i], [class*=popup i], [id*=popup i], [class*=recommend i], [id*=recommend i], [class*=comment i], [id*=comment i], .ad, .ads, .advertisement").remove()
-        val candidates = cleaned.select("article, main, #content, #chapter-content, #read-content, .content, .chapter-content, .read-content, .article-content, .book-content, .txt")
-        val best = candidates.maxByOrNull { it.text().length } ?: cleaned.body()
+        cleaned.select("[class*=advert i], [id*=advert i], [class*=banner i], [id*=banner i], [class*=popup i], [id*=popup i], [class*=recommend i], [id*=recommend i], [class*=comment i], [id*=comment i], [class*=toolbar i], [id*=toolbar i], [class*=pagination i], [id*=pagination i], [class*=float i], [id*=float i], .ad, .ads, .advertisement").remove()
+        val candidates = cleaned.select("article, #chapter-content, #read-content, .chapter-content, .read-content, .article-content, .book-content, #content, main, .content, .txt")
+        val best = candidates.maxByOrNull { candidate -> candidate.select("p").sumOf { it.text().length } * 2 + candidate.text().length } ?: cleaned.body()
         val paragraphs = best.select("p").map { it.text().trim() }.filter { it.length > 1 }
         val text = if (paragraphs.sumOf { it.length } >= 120) paragraphs.joinToString("\n\n")
             else best.wholeText().lines().map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n")
