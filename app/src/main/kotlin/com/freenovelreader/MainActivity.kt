@@ -373,7 +373,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         val secondRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         compactAction(secondRow, if (auto) "停止自动" else "自动翻页") {
-            if (auto) stopAutoFlip() else startAutoFlip()
+            if (auto) {
+                stopAutoFlip()
+                reader()
+            } else {
+                startAutoFlip()
+            }
         }
         compactAction(secondRow, "语音朗读") { speak() }
         compactAction(secondRow, "A−") { changeFont(-1f) }
@@ -413,7 +418,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         if (pos >= novel.length) {
             pageEnd = novel.length
-            body.text = "本书已阅读完毕。\\n\\n返回书架后可以重新开始阅读。"
+            body.text = "本书已阅读完毕。\n\n返回书架后可以重新开始阅读。"
             meter.text = "阅读完成 · 100%"
             save()
             return
@@ -534,7 +539,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         val authors = item.optJSONArray("authors")
                         val author = if (authors != null && authors.length() > 0)
                             authors.getJSONObject(0).optString("name") else "作者未知"
-                        action(box, item.optString("title") + "\\n" + author) {
+                        action(box, item.optString("title") + "\n" + author) {
                             Toast.makeText(this, "当前版本仅展示公版书目，在线下载功能尚未开放。", Toast.LENGTH_LONG).show()
                         }
                     }
