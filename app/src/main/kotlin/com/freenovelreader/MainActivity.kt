@@ -553,7 +553,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             hint = "https://网站/小说/章节.html"
             setText(initialUrl ?: pref.getString("last_web_url", ""))
             textSize = 15f
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(ink())
             setHintTextColor(mutedInk())
@@ -575,7 +575,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val nameInput = EditText(this).apply {
             hint = "书源名称，例如：示例小说网"
             textSize = 15f
-            singleLine = true
+            setSingleLine(true)
             setTextColor(ink())
             setHintTextColor(mutedInk())
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -584,7 +584,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val urlInput = EditText(this).apply {
             hint = "网站网址，例如：https://example.com"
             textSize = 15f
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(ink())
             setHintTextColor(mutedInk())
