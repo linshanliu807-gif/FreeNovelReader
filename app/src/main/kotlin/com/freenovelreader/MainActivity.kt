@@ -245,6 +245,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 runOnUiThread {
                     book = name.substringBeforeLast(".").ifBlank { name }
                     novel = content.replace("\r\n", "\n").replace('\r', '\n')
+                    if (!name.lowercase(Locale.ROOT).endsWith(".epub")) buildTextChapters(novel)
                     pos = 0
                     pageEnd = 0
                     pageHistory.clear()
@@ -455,6 +456,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (!::controls.isInitialized) return
         controls.visibility = if (controlsVisible) View.VISIBLE else View.GONE
         if (controls.childCount > 0) (controls.getChildAt(0) as? TextView)?.text = if (auto) "停止自动" else "自动翻页"
+        if (controls.childCount > 1) (controls.getChildAt(1) as? TextView)?.text = if (speechActive) "停止朗读" else "连续朗读"
     }
 
     private fun calculatePageEnd(start: Int): Int {
@@ -575,6 +577,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         speechActive = false
         tts?.stop()
         updateControls()
+    }
+
+    private fun buildTextChapters(text: String) {
+        chapterTitles.clear()
+        chapterOffsets.clear()
+        val heading = Regex("(?m)^\\s*((第[零〇一二三四五六七八九十百千万两0-9]+[章节回卷部篇].{0,40})|(序章|楔子|前言|后记|番外.{0,30}))\\s*$")
+        heading.findAll(text).forEach { match ->
+            chapterTitles.add(match.groupValues[1].trim())
+            chapterOffsets.add(match.range.first)
+        }
     }
 
     private fun showChapterDialog() {
@@ -768,6 +780,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     pageEnd = 0
                     pageHistory.clear()
                     pageHistory.add(0)
+                    chapterTitles.clear()
+                    chapterOffsets.clear()
+                    chapterTitles.add(title.take(80))
+                    chapterOffsets.add(0)
                     webNextUrl = next?.takeIf { it.startsWith("http") }
                     pref.edit().putString("web_source_url", rawUrl).putString("last_web_url", rawUrl).apply()
                     save()
