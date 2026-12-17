@@ -53,6 +53,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var night = false
     private var auto = false
     private var fontSize = 21f
+    private var paperColor = Color.rgb(218, 207, 183)
+    private var textColor = Color.rgb(48, 42, 32)
+    private val webChapterUrls = mutableListOf<String>()
+    private val webChapterNames = mutableListOf<String>()
     private var tts: TextToSpeech? = null
     private var ttsOk = false
     private var isReadingScreen = false
@@ -83,6 +87,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pref = getSharedPreferences("reader", MODE_PRIVATE)
         night = pref.getBoolean("night", false)
         fontSize = pref.getFloat("font_size", 19f).coerceIn(16f, 30f)
+        paperColor = pref.getInt("paper_color", Color.rgb(218,207,183))
+        textColor = pref.getInt("text_color", Color.rgb(48,42,32))
         novel = pref.getString("novel", "") ?: ""
         book = pref.getString("book", "欢迎使用") ?: "欢迎使用"
         pos = pref.getInt("pos", 0).coerceIn(0, novel.length)
@@ -111,8 +117,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun pageBackground(): Int = if (night) Color.rgb(27, 29, 33) else Color.rgb(248, 245, 237)
-    private fun ink(): Int = if (night) Color.rgb(232, 230, 222) else Color.rgb(48, 45, 40)
+    private fun pageBackground(): Int = if (night) Color.rgb(27,29,33) else paperColor
+    private fun ink(): Int = if (night) Color.rgb(232,230,222) else textColor
     private fun mutedInk(): Int = if (night) Color.rgb(165, 166, 169) else Color.rgb(130, 124, 114)
     private fun accent(): Int = if (night) Color.rgb(196, 166, 112) else Color.rgb(151, 105, 57)
 
@@ -394,10 +400,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         body = TextView(this).apply {
             textSize = fontSize
             setTextColor(ink())
-            setLineSpacing(dp(6).toFloat(), 1.22f)
+            setLineSpacing(dp(10).toFloat(), 1.32f)
             includeFontPadding = true
             gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(7), dp(8), dp(7), dp(8))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnTouchListener { view, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> { touchDownX = event.x; touchDownY = event.y; true }
@@ -439,7 +445,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(5), 0, dp(4))
         }
         compactAction(controls, "目录") { showChapterDialog() }
-        compactAction(controls, "下一章") { loadWebChapter(webNextUrl) }
+        compactAction(controls, "搜索全文") { searchWholeBook() }
         compactAction(controls, "阅读设置") { showReaderSettings() }
         box.addView(controls, LinearLayout.LayoutParams(-1, -2))
         body.post { drawPage() }
@@ -508,6 +514,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             bottomMargin = dp(18)
         })
 
+        panel.addView(textView("阅读背景", 15f, mutedInk(), true))
+        val paperRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(12)) }
+        listOf("米黄" to Color.rgb(218,207,183), "浅黄" to Color.rgb(250,244,218), "护眼绿" to Color.rgb(211,226,204), "白色" to Color.WHITE, "浅灰" to Color.LTGRAY).forEach { pair ->
+            paperRow.addView(TextView(this).apply { text = pair.first; textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.DKGRAY); background = rounded(pair.second, 8); setPadding(dp(6),dp(10),dp(6),dp(10)); setOnClickListener { night=false; paperColor=pair.second; pref.edit().putBoolean("night",false).putInt("paper_color",paperColor).apply(); reader() } }, LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=dp(4) })
+        }
+        panel.addView(paperRow)
+        action(panel, "自定义文字颜色") { chooseTextColor() }
         panel.addView(textView("语音朗读", 15f, mutedInk(), true))
         panel.addView(textView("连续朗读当前章节剩余内容，完成后自动停止。", 12f, mutedInk()).apply {
             setPadding(0, dp(3), 0, dp(8))
@@ -525,6 +538,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         speechSettingsButton = speechButton
         panel.addView(speechButton, LinearLayout.LayoutParams(-1, -2))
+        action(panel, "检查中文语音服务") { checkChineseTts() }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("阅读设置")
@@ -670,6 +684,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun showChapterDialog() {
+        if (webChapterUrls.isNotEmpty()) { AlertDialog.Builder(this).setTitle("小说目录").setItems(webChapterNames.toTypedArray()) { _, which -> loadWebChapter(webChapterUrls[which]) }.setNegativeButton("取消", null).show(); return }
         if (chapterOffsets.isEmpty()) {
             Toast.makeText(this, "当前书籍没有可用的章节目录；TXT 可尝试按章节标题识别。", Toast.LENGTH_LONG).show()
             return
@@ -684,6 +699,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+
+    private fun searchWholeBook() {
+        if (novel.isBlank()) { Toast.makeText(this,"请先打开小说",Toast.LENGTH_SHORT).show(); return }
+        val input=EditText(this).apply { hint="输入关键词"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle("搜索全文").setView(input).setPositiveButton("搜索") { _,_ ->
+            val key=input.text.toString().trim()
+            if(key.isBlank()) return@setPositiveButton
+            val hits=mutableListOf<Int>(); var from=0
+            while(from<novel.length && hits.size<100) { val at=novel.indexOf(key,from,true); if(at<0)break; hits.add(at); from=at+key.length.coerceAtLeast(1) }
+            if(hits.isEmpty()){Toast.makeText(this,"没有找到关键词",Toast.LENGTH_SHORT).show();return@setPositiveButton}
+            val labels=hits.map { at -> val st=(at-25).coerceAtLeast(0); val en=(at+key.length+45).coerceAtMost(novel.length); "…"+novel.substring(st,en).replace("\n"," ")+"…" }
+            AlertDialog.Builder(this).setTitle("找到 " + hits.size + " 处").setItems(labels.toTypedArray()){_,which->pos=hits[which];pageHistory.clear();pageHistory.add(pos);drawPage()}.setNegativeButton("关闭",null).show()
+        }.setNegativeButton("取消",null).show()
+    }
+
+    private fun chooseTextColor() {
+        val colors=intArrayOf(Color.rgb(48,42,32),Color.BLACK,Color.DKGRAY,Color.rgb(65,80,62),Color.rgb(105,65,45),Color.WHITE)
+        val names=arrayOf("深棕","黑色","深灰","墨绿","棕色","白色")
+        AlertDialog.Builder(this).setTitle("文字颜色").setItems(names){_,i->textColor=colors[i];pref.edit().putInt("text_color",textColor).apply();reader()}.setNegativeButton("取消",null).show()
+    }
+
+    private fun checkChineseTts() {
+        val engine=tts
+        if(engine==null || !ttsOk){AlertDialog.Builder(this).setTitle("语音服务未就绪").setMessage("TTS 是手机的文字转语音服务。请在系统设置中搜索“文字转语音”，启用一个引擎，并安装简体中文语音数据。").setPositiveButton("打开系统设置"){_,_->try{startActivity(Intent("com.android.settings.TTS_SETTINGS"))}catch(_:Exception){}}.setNegativeButton("取消",null).show();return}
+        val result=engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        val msg=when(result){TextToSpeech.LANG_MISSING_DATA->"引擎已安装，但缺少简体中文语音数据。请进入引擎设置下载中文语音包。";TextToSpeech.LANG_NOT_SUPPORTED->"当前引擎不支持简体中文，请更换支持中文的 TTS 引擎。";else->"中文语音可用。现在可以开始朗读。"}
+        AlertDialog.Builder(this).setTitle("中文语音检查").setMessage(msg).setPositiveButton("语音设置"){_,_->try{startActivity(Intent("com.android.settings.TTS_SETTINGS"))}catch(_:Exception){}}.setNegativeButton("完成",null).show()
     }
 
     private fun changeFont(delta: Float) {
@@ -864,7 +908,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     chapterOffsets.clear()
                     chapterTitles.add(title.take(80))
                     chapterOffsets.add(0)
-                    webNextUrl = next?.takeIf { it.startsWith("http") }
+                    webChapterUrls.clear(); webChapterNames.clear()
+                    val links = extractChapterLinks(doc)
+                    webChapterUrls.addAll(links.map { it.first }); webChapterNames.addAll(links.map { it.second })
+                    if (webChapterUrls.isEmpty()) { webChapterUrls.add(rawUrl); webChapterNames.add(title.take(80)) }
+                    webNextUrl = next?.takeIf { it.startsWith("http") } ?: webChapterUrls.getOrNull(1)
                     pref.edit().putString("web_source_url", rawUrl).putString("last_web_url", rawUrl).apply()
                     save()
                     reader()
@@ -884,6 +932,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         fetchWebChapter(url)
+    }
+
+
+    private fun extractChapterLinks(doc: Document): List<Pair<String,String>> {
+        val chapterPattern=Regex("(第[零〇一二三四五六七八九十百千万两0-9]+章|序章|楔子|正文)")
+        return doc.select("a[href]").mapNotNull { link ->
+            val title=link.text().trim()
+            val url=link.absUrl("href")
+            if(url.startsWith("http") && title.length in 2..90 && chapterPattern.containsMatchIn(title)) url to title else null
+        }.distinctBy { it.first }.take(500)
     }
 
     private fun extractNovelContent(doc: Document): Pair<String, String> {
