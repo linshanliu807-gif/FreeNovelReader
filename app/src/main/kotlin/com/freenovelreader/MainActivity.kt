@@ -20,6 +20,8 @@ import android.view.View
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
@@ -55,6 +57,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var readingStartedAt = 0L
     private var lastBodyWidth = 0
     private var lastBodyHeight = 0
+    private var webNextUrl: String? = null
     private val pageHistory = mutableListOf<Int>()
 
     private val h = Handler(Looper.getMainLooper())
@@ -187,6 +190,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (novel.isEmpty()) pick() else reader()
         }
         action(box, "导入 TXT / EPUB") { pick() }
+        action(box, "网页小说 · 智能净化阅读") { webSource() }
         action(box, "在线书架 · 公版书") { online() }
         action(box, if (night) "切换日间阅读底色" else "切换夜间模式") {
             night = !night
@@ -394,6 +398,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             updateControls()
         }
         compactAction(controls, "朗读") { speak() }
+        compactAction(controls, "下一章") { loadWebChapter(webNextUrl) }
         compactAction(controls, "A−") { changeFont(-1f) }
         compactAction(controls, "A+") { changeFont(1f) }
         box.addView(controls, LinearLayout.LayoutParams(-1, -2))
@@ -536,6 +541,87 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val total = pref.getLong("reading_ms", 0L) + elapsed
         pref.edit().putLong("reading_ms", total).apply()
         readingStartedAt = 0L
+    }
+
+    private fun webSource() {
+        window.decorView.systemUiVisibility = 0
+        box.removeAllViews()
+        box.addView(textView("网页小说 · 智能净化", 23f, ink(), true).apply { setPadding(0, dp(8), 0, dp(8)) })
+        box.addView(textView("粘贴小说章节网址，自动提取正文并过滤常见广告、弹窗和导航内容。", 14f, mutedInk()).apply { setPadding(0, 0, 0, dp(16)) })
+        val urlInput = EditText(this).apply {
+            hint = "https://网站/小说/章节.html"
+            textSize = 15f
+            singleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(ink())
+            setHintTextColor(mutedInk())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(if (night) Color.rgb(48, 50, 55) else Color.WHITE, 14)
+        }
+        box.addView(urlInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        action(box, "提取正文并开始阅读", true) { fetchWebChapter(urlInput.text.toString().trim()) }
+        action(box, "返回书架") { home() }
+        box.addView(textView("仅整理你有权访问的网页内容，不绕过登录、付费墙或 DRM。部分动态网页可能暂不支持。", 12f, mutedInk()))
+    }
+
+    private fun fetchWebChapter(rawUrl: String) {
+        val uri = try { Uri.parse(rawUrl) } catch (_: Exception) { null }
+        if (uri == null || uri.scheme !in listOf("https", "http") || uri.host.isNullOrBlank()) {
+            Toast.makeText(this, "请输入有效的 http 或 https 网页地址", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "正在读取网页并清理广告…", Toast.LENGTH_SHORT).show()
+        thread {
+            try {
+                val doc = Jsoup.connect(rawUrl)
+                    .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+                    .timeout(18000)
+                    .followRedirects(true)
+                    .get()
+                val extracted = extractNovelContent(doc)
+                if (extracted.second.length < 120) throw IllegalStateException("没有识别到足够正文；页面可能需要登录、动态加载或暂不支持")
+                val title = extracted.first.ifBlank { doc.title().ifBlank { uri.host ?: "网页小说" } }
+                val next = doc.select("a[rel=next], a.next, a#next, a:matchesOwn(下一章|下页|下一页)").firstOrNull()?.absUrl("href")
+                runOnUiThread {
+                    book = title.take(80)
+                    novel = extracted.second
+                    pos = 0
+                    pageEnd = 0
+                    pageHistory.clear()
+                    pageHistory.add(0)
+                    webNextUrl = next?.takeIf { it.startsWith("http") }
+                    pref.edit().putString("web_source_url", rawUrl).apply()
+                    save()
+                    reader()
+                    Toast.makeText(this, "已净化网页正文：$book", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "网页读取失败：" + (e.message ?: "请检查网址或网络"), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun loadWebChapter(url: String?) {
+        if (url.isNullOrBlank()) {
+            Toast.makeText(this, "没有识别到下一章链接", Toast.LENGTH_SHORT).show()
+            return
+        }
+        fetchWebChapter(url)
+    }
+
+    private fun extractNovelContent(doc: Document): Pair<String, String> {
+        val title = doc.select("h1").firstOrNull()?.text()?.takeIf { it.isNotBlank() } ?: doc.title()
+        val cleaned = doc.clone()
+        cleaned.select("script,style,noscript,iframe,svg,canvas,form,button,input,nav,header,footer,aside,ins").remove()
+        cleaned.select("[class*=advert i], [id*=advert i], [class*=banner i], [id*=banner i], [class*=popup i], [id*=popup i], [class*=recommend i], [id*=recommend i], [class*=comment i], [id*=comment i], .ad, .ads, .advertisement").remove()
+        val candidates = cleaned.select("article, main, #content, #chapter-content, #read-content, .content, .chapter-content, .read-content, .article-content, .book-content, .txt")
+        val best = candidates.maxByOrNull { it.text().length } ?: cleaned.body()
+        val paragraphs = best.select("p").map { it.text().trim() }.filter { it.length > 1 }
+        val text = if (paragraphs.sumOf { it.length } >= 120) paragraphs.joinToString("\n\n")
+            else best.wholeText().lines().map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n")
+        return title to text.trim()
     }
 
     private fun online() {
