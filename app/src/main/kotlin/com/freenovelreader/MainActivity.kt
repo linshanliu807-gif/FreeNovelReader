@@ -1,6 +1,7 @@
 package com.freenovelreader
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.parser.Parser
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
@@ -59,6 +61,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var lastBodyHeight = 0
     private var webNextUrl: String? = null
     private val pageHistory = mutableListOf<Int>()
+    private val chapterTitles = mutableListOf<String>()
+    private val chapterOffsets = mutableListOf<Int>()
+    private var speechText = ""
+    private var speechOffset = 0
+    private var speechActive = false
 
     private val h = Handler(Looper.getMainLooper())
     private val flip = object : Runnable {
@@ -285,28 +292,60 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun readEpub(uri: Uri): String {
-        val chapters = mutableListOf<String>()
+        val entries = linkedMapOf<String, String>()
         ZipInputStream(contentResolver.openInputStream(uri)!!).use { zip ->
             var entry = zip.nextEntry
             val buffer = ByteArray(8192)
             while (entry != null) {
-                if (!entry.isDirectory &&
-                    (entry.name.endsWith(".html", true) || entry.name.endsWith(".xhtml", true))) {
+                if (!entry.isDirectory) {
                     val output = ByteArrayOutputStream()
                     while (true) {
                         val count = zip.read(buffer)
                         if (count < 0) break
                         if (count > 0) output.write(buffer, 0, count)
                     }
-                    val raw = output.toString("UTF-8")
-                    val plain = Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString().trim()
-                    if (plain.isNotBlank()) chapters.add(plain)
+                    entries[entry.name] = output.toString("UTF-8")
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
-        return chapters.joinToString("\n\n")
+        val container = entries["META-INF/container.xml"]
+            ?: throw IllegalStateException("EPUB 缺少 container.xml")
+        val containerDoc = Jsoup.parse(container, "", Parser.xmlParser())
+        val opfPath = containerDoc.selectFirst("rootfile")?.attr("full-path")
+            ?: throw IllegalStateException("无法定位 EPUB 书籍目录")
+        val opf = entries[opfPath] ?: throw IllegalStateException("EPUB 目录文件不存在")
+        val opfDoc = Jsoup.parse(opf, "", Parser.xmlParser())
+        val base = opfPath.substringBeforeLast("/", "").let { if (it.isEmpty()) "" else "$it/" }
+        val manifest = mutableMapOf<String, String>()
+        opfDoc.select("manifest item").forEach { item ->
+            val id = item.attr("id")
+            val href = item.attr("href")
+            if (id.isNotBlank() && href.isNotBlank()) manifest[id] = base + href
+        }
+        val ordered = opfDoc.select("spine itemref").mapNotNull { ref -> manifest[ref.attr("idref")] }
+        val htmlPaths = if (ordered.isNotEmpty()) ordered else entries.keys.filter {
+            it.endsWith(".html", true) || it.endsWith(".xhtml", true)
+        }
+        val content = StringBuilder()
+        chapterTitles.clear()
+        chapterOffsets.clear()
+        for (path in htmlPaths) {
+            val raw = entries[path] ?: continue
+            val doc = Jsoup.parse(raw)
+            doc.select("script,style,nav,svg").remove()
+            val title = doc.selectFirst("h1,h2,title")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: "第${chapterTitles.size + 1}章"
+            val plain = doc.body()?.text()?.trim().orEmpty()
+            if (plain.isBlank()) continue
+            if (content.isNotEmpty()) content.append("\n\n")
+            chapterTitles.add(title)
+            chapterOffsets.add(content.length)
+            content.append(title).append("\n\n").append(plain)
+        }
+        if (content.isEmpty()) throw IllegalStateException("EPUB 中没有找到可阅读的章节正文")
+        return content.toString()
     }
 
     private fun reader() {
@@ -398,7 +437,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (auto) stopAutoFlip() else startAutoFlip()
             updateControls()
         }
-        compactAction(controls, "朗读") { speak() }
+        compactAction(controls, if (speechActive) "停止朗读" else "连续朗读") { if (speechActive) stopSpeech() else speak() }
+        compactAction(controls, "目录") { showChapterDialog() }
         compactAction(controls, "下一章") { loadWebChapter(webNextUrl) }
         compactAction(controls, "A−") { changeFont(-1f) }
         compactAction(controls, "A+") { changeFont(1f) }
@@ -507,11 +547,51 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun speak() {
         if (!ttsOk || novel.isEmpty()) {
-            Toast.makeText(this, "语音引擎尚未准备好，请稍后再试", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "语音引擎尚未准备好，请检查手机是否安装中文语音服务", Toast.LENGTH_LONG).show()
             return
         }
-        val end = minOf(novel.length, maxOf(pageEnd, pos + 2000))
-        tts?.speak(novel.substring(pos, end), TextToSpeech.QUEUE_FLUSH, null, "novel-page")
+        speechText = novel
+        speechOffset = pos.coerceIn(0, novel.length)
+        speechActive = true
+        speakNextChunk()
+        updateControls()
+    }
+
+    private fun speakNextChunk() {
+        if (!speechActive || speechOffset >= speechText.length) {
+            speechActive = false
+            updateControls()
+            return
+        }
+        var end = minOf(speechText.length, speechOffset + 2200)
+        val boundary = speechText.lastIndexOfAny(charArrayOf('。', '！', '？', '\n', '；'), end - 1)
+        if (boundary > speechOffset + 500) end = boundary + 1
+        val part = speechText.substring(speechOffset, end).trim()
+        speechOffset = end
+        tts?.speak(part, TextToSpeech.QUEUE_FLUSH, null, "reader-chunk")
+    }
+
+    private fun stopSpeech() {
+        speechActive = false
+        tts?.stop()
+        updateControls()
+    }
+
+    private fun showChapterDialog() {
+        if (chapterOffsets.isEmpty()) {
+            Toast.makeText(this, "当前书籍没有可用的章节目录；TXT 可尝试按章节标题识别。", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("小说目录")
+            .setItems(chapterTitles.toTypedArray()) { _, which ->
+                pos = chapterOffsets[which].coerceIn(0, novel.length)
+                pageHistory.clear()
+                pageHistory.add(pos)
+                drawPage()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun changeFont(delta: Float) {
@@ -766,7 +846,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         ttsOk = status == TextToSpeech.SUCCESS
-        if (ttsOk) tts?.language = Locale.getDefault()
+        if (ttsOk) {
+            val languageResult = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
+            if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.setLanguage(Locale.getDefault())
+            }
+            tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) { runOnUiThread { if (speechActive) speakNextChunk() } }
+                @Deprecated("Deprecated")
+                override fun onError(utteranceId: String?) { runOnUiThread { speechActive = false; updateControls() } }
+            })
+        }
     }
 
     override fun onResume() {
