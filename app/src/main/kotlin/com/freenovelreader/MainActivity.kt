@@ -5,16 +5,29 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.speech.tts.TextToSpeech
 import android.text.Html
+import android.text.Layout
+import android.text.StaticLayout
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.widget.*
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
@@ -23,25 +36,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var box: LinearLayout
     private lateinit var body: TextView
     private lateinit var meter: TextView
-    private lateinit var pref: android.content.SharedPreferences
+    private lateinit var pref: SharedPreferences
 
     private var novel = ""
     private var book = "欢迎使用"
     private var pos = 0
+    private var pageEnd = 0
     private var night = false
     private var auto = false
+    private var fontSize = 21f
     private var tts: TextToSpeech? = null
     private var ttsOk = false
     private var isReadingScreen = false
     private var readingStartedAt = 0L
+    private var lastBodyWidth = 0
+    private var lastBodyHeight = 0
+    private val pageHistory = mutableListOf<Int>()
 
     private val h = Handler(Looper.getMainLooper())
     private val flip = object : Runnable {
         override fun run() {
             if (!auto) return
-            pos = (pos + 900).coerceAtMost(novel.length)
-            drawPage()
-            if (pos < novel.length) h.postDelayed(this, 12000) else auto = false
+            nextPage()
+            if (auto) h.postDelayed(this, 15000)
         }
     }
 
@@ -49,101 +66,217 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         pref = getSharedPreferences("reader", MODE_PRIVATE)
         night = pref.getBoolean("night", false)
+        fontSize = pref.getFloat("font_size", 21f).coerceIn(16f, 30f)
         novel = pref.getString("novel", "") ?: ""
         book = pref.getString("book", "欢迎使用") ?: "欢迎使用"
         pos = pref.getInt("pos", 0).coerceIn(0, novel.length)
+        restorePageHistory()
         tts = TextToSpeech(this, this)
         home()
     }
 
+    private fun restorePageHistory() {
+        pageHistory.clear()
+        try {
+            val raw = pref.getString("page_history", "[]") ?: "[]"
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val value = array.optInt(i, -1)
+                if (value in 0..novel.length) pageHistory.add(value)
+            }
+        } catch (_: Exception) {
+            pageHistory.clear()
+        }
+        if (pageHistory.isEmpty() || pageHistory.last() != pos) {
+            pageHistory.clear()
+            pageHistory.add(pos)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun pageBackground(): Int = if (night) Color.rgb(27, 29, 33) else Color.rgb(248, 245, 237)
+    private fun ink(): Int = if (night) Color.rgb(232, 230, 222) else Color.rgb(48, 45, 40)
+    private fun mutedInk(): Int = if (night) Color.rgb(165, 166, 169) else Color.rgb(130, 124, 114)
+    private fun accent(): Int = if (night) Color.rgb(196, 166, 112) else Color.rgb(151, 105, 57)
+
+    private fun rounded(color: Int, radius: Int = 18): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+        }
+
+    private fun textView(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+
+    private fun action(parent: LinearLayout, label: String, primary: Boolean = false, click: () -> Unit) {
+        val color = if (primary) accent() else if (night) Color.rgb(48, 50, 55) else Color.WHITE
+        val fg = if (primary) Color.WHITE else ink()
+        parent.addView(TextView(this).apply {
+            text = label
+            textSize = 15f
+            setTextColor(fg)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(15), dp(16), dp(15))
+            background = rounded(color, 14)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { click() }
+        }, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(10)
+        })
+    }
+
+    private fun compactAction(parent: LinearLayout, label: String, click: () -> Unit) {
+        parent.addView(TextView(this).apply {
+            text = label
+            textSize = 13f
+            setTextColor(ink())
+            gravity = Gravity.CENTER
+            setPadding(dp(5), dp(12), dp(5), dp(12))
+            background = rounded(if (night) Color.rgb(48, 50, 55) else Color.WHITE, 12)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { click() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginEnd = dp(5)
+        })
+    }
+
     private fun home() {
+        stopAutoFlip()
         finishReadingSession()
         isReadingScreen = false
         box = LinearLayout(this).apply {
-            orientation = 1
-            setPadding(20, 18, 20, 18)
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(28), dp(22), dp(20))
+            setBackgroundColor(pageBackground())
         }
         setContentView(box)
-        theme()
-        box.addView(TextView(this).apply {
-            text = "我的书架  ·  免费无广告"
-            textSize = 23f
-            setTextColor(if (night) Color.WHITE else Color.BLACK)
-            setPadding(4, 12, 4, 22)
+        box.addView(textView("免费小说阅读器", 27f, ink(), true).apply {
+            setPadding(0, dp(8), 0, dp(5))
         })
-        btn(box, "导入 TXT / EPUB") { pick() }
-        btn(box, "在线书架（公版书）") { online() }
-        btn(box, "继续阅读：$book") { reader() }
-        btn(box, if (night) "切换日间模式" else "切换夜间模式") {
+        box.addView(textView("简单、安静，专注阅读", 14f, mutedInk()).apply {
+            setPadding(0, 0, 0, dp(25))
+        })
+
+        val recent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = rounded(if (night) Color.rgb(39, 41, 46) else Color.WHITE, 18)
+        }
+        recent.addView(textView("最近阅读", 13f, mutedInk()))
+        recent.addView(textView(book, 20f, ink(), true).apply {
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val percent = if (novel.isEmpty()) 0 else (pos * 100 / novel.length).coerceIn(0, 100)
+        recent.addView(textView(if (novel.isEmpty()) "还没有导入书籍" else "阅读进度  $percent%", 13f, mutedInk()))
+        box.addView(recent, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(22) })
+
+        action(box, if (novel.isEmpty()) "导入 TXT / EPUB 书籍" else "继续阅读", true) {
+            if (novel.isEmpty()) pick() else reader()
+        }
+        action(box, "导入 TXT / EPUB") { pick() }
+        action(box, "在线书架 · 公版书") { online() }
+        action(box, if (night) "切换日间阅读底色" else "切换夜间模式") {
             night = !night
             pref.edit().putBoolean("night", night).apply()
             home()
         }
         val minutes = pref.getLong("reading_ms", 0L) / 60000L
-        box.addView(TextView(this).apply {
-            text = "累计阅读 $minutes 分钟"
-            textSize = 15f
-            setTextColor(if (night) Color.LTGRAY else Color.DKGRAY)
-            setPadding(6, 24, 6, 8)
+        box.addView(textView("累计阅读  $minutes 分钟", 13f, mutedInk()).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(15), 0, 0)
         })
     }
 
-    private fun theme() {
-        box.setBackgroundColor(if (night) Color.rgb(28, 29, 32) else Color.rgb(250, 247, 240))
-    }
-
-    private fun btn(parent: LinearLayout, label: String, act: () -> Unit) {
-        parent.addView(Button(this).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { act() }
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 6 })
-    }
-
     private fun pick() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/epub+zip"))
         }
-        startActivityForResult(i, 5)
+        startActivityForResult(intent, 5)
     }
 
     @Deprecated("Deprecated")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
         if (req != 5 || res != RESULT_OK) return
-        val u = data?.data ?: return
+        val uri = data?.data ?: return
         thread {
             try {
                 var name = "小说.txt"
-                contentResolver.query(u, null, null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val ix = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (ix >= 0) name = c.getString(ix) ?: name
+                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (index >= 0) name = cursor.getString(index) ?: name
                     }
                 }
-                val txt = if (name.lowercase().endsWith(".epub")) readEpub(u)
-                else contentResolver.openInputStream(u)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
-
+                val content = if (name.lowercase(Locale.ROOT).endsWith(".epub")) {
+                    readEpub(uri)
+                } else {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法打开所选文件")
+                    decodeText(bytes)
+                }
                 runOnUiThread {
-                    book = name.substringBeforeLast(".")
-                    novel = txt
+                    book = name.substringBeforeLast(".").ifBlank { name }
+                    novel = content.replace("\r\n", "\n").replace('\r', '\n')
                     pos = 0
+                    pageEnd = 0
+                    pageHistory.clear()
+                    pageHistory.add(0)
                     save()
                     reader()
+                    Toast.makeText(this, "已导入：$book", Toast.LENGTH_SHORT).show()
                 }
-            } catch (e: Exception) {
+            } catch (error: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "读取失败：" + e.message, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "导入失败：" + (error.message ?: "文件读取错误"), Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
 
-    private fun readEpub(u: Uri): String {
-        val all = mutableListOf<String>()
-        ZipInputStream(contentResolver.openInputStream(u)!!).use { zip ->
+    private fun decodeText(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
+        }
+        try {
+            val decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            // Many Chinese TXT files use GBK/GB18030 rather than UTF-8.
+        }
+        return try {
+            Charset.forName("GB18030").newDecoder()
+                .onMalformedInput(CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                .decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: Exception) {
+            Charset.forName("GBK").decode(ByteBuffer.wrap(bytes)).toString()
+        }
+    }
+
+    private fun readEpub(uri: Uri): String {
+        val chapters = mutableListOf<String>()
+        ZipInputStream(contentResolver.openInputStream(uri)!!).use { zip ->
             var entry = zip.nextEntry
             val buffer = ByteArray(8192)
             while (entry != null) {
@@ -152,100 +285,215 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     val output = ByteArrayOutputStream()
                     while (true) {
                         val count = zip.read(buffer)
-                        if (count <= 0) break
-                        output.write(buffer, 0, count)
+                        if (count < 0) break
+                        if (count > 0) output.write(buffer, 0, count)
                     }
-                    val raw = output.toString(Charsets.UTF_8.name())
+                    val raw = output.toString("UTF-8")
                     val plain = Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString().trim()
-                    if (plain.isNotBlank()) all.add(plain)
+                    if (plain.isNotBlank()) chapters.add(plain)
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
-        return all.joinToString("\n\n")
+        return chapters.joinToString("\n\n")
     }
 
     private fun reader() {
         isReadingScreen = true
         startReadingSession()
         box = LinearLayout(this).apply {
-            orientation = 1
-            setPadding(16, 10, 16, 10)
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(12))
+            setBackgroundColor(pageBackground())
         }
         setContentView(box)
-        theme()
-        box.addView(TextView(this).apply {
-            text = book
-            textSize = 19f
-            gravity = Gravity.CENTER
-            setTextColor(if (night) Color.WHITE else Color.BLACK)
-            setPadding(4, 8, 4, 12)
-        })
-        body = TextView(this).apply {
-            textSize = 20f
-            setLineSpacing(10f, 1.15f)
-            setPadding(6, 8, 6, 8)
-            setTextColor(if (night) Color.LTGRAY else Color.DKGRAY)
-        }
-        val sc = ScrollView(this)
-        sc.addView(body)
-        box.addView(sc, LinearLayout.LayoutParams(-1, 0, 1f))
-        meter = TextView(this).apply {
-            gravity = Gravity.CENTER
-            textSize = 12f
-            setTextColor(if (night) Color.LTGRAY else Color.DKGRAY)
-        }
-        box.addView(meter)
 
-        val row1 = LinearLayout(this)
-        box.addView(row1)
-        btn(row1, "上一页") {
-            pos = (pos - 900).coerceAtLeast(0)
-            drawPage()
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        btn(row1, "下一页") {
-            pos = (pos + 900).coerceAtMost(novel.length)
-            drawPage()
-        }
-
-        val row2 = LinearLayout(this)
-        box.addView(row2)
-        btn(row2, "自动翻页") {
-            auto = !auto
-            h.removeCallbacks(flip)
-            if (auto) h.post(flip)
-            Toast.makeText(this, if (auto) "每12秒翻页" else "已停止", Toast.LENGTH_SHORT).show()
-        }
-        btn(row2, "语音朗读") {
-            if (ttsOk && novel.isNotEmpty()) {
-                tts?.speak(novel.substring(pos).take(3500), TextToSpeech.QUEUE_FLUSH, null, "novel")
-            } else {
-                Toast.makeText(this, "请先打开小说", Toast.LENGTH_SHORT).show()
+        val back = textView("‹", 34f, accent()).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(6), 0, dp(14), 0)
+            setOnClickListener {
+                stopAutoFlip()
+                save()
+                home()
             }
         }
-        btn(box, "返回书架") {
-            auto = false
-            h.removeCallbacks(flip)
+        header.addView(back, LinearLayout.LayoutParams(dp(42), dp(48)))
+        header.addView(textView(book, 16f, ink(), true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(textView(if (night) "☀" else "☾", 23f, accent()).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, dp(5), 0)
+            setOnClickListener {
+                night = !night
+                pref.edit().putBoolean("night", night).apply()
+                reader()
+            }
+        })
+        box.addView(header, LinearLayout.LayoutParams(-1, dp(50)))
+
+        body = TextView(this).apply {
+            textSize = fontSize
+            setTextColor(ink())
+            setLineSpacing(dp(11).toFloat(), 1.18f)
+            includeFontPadding = true
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(5), dp(15), dp(5), dp(12))
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    if (event.x < view.width * 0.34f) previousPage() else nextPage()
+                    true
+                } else true
+            }
+            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val width = right - left
+                val height = bottom - top
+                if ((width != lastBodyWidth || height != lastBodyHeight) && width > 0 && height > 0) {
+                    lastBodyWidth = width
+                    lastBodyHeight = height
+                    drawPage()
+                }
+            }
+        }
+        box.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        meter = textView("", 12f, mutedInk()).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(5), 0, dp(8))
+        }
+        box.addView(meter, LinearLayout.LayoutParams(-1, -2))
+
+        val firstRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        compactAction(firstRow, "上一页") { previousPage() }
+        compactAction(firstRow, "下一页") { nextPage() }
+        box.addView(firstRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+
+        val secondRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        compactAction(secondRow, if (auto) "停止自动" else "自动翻页") {
+            if (auto) stopAutoFlip() else startAutoFlip()
+        }
+        compactAction(secondRow, "语音朗读") { speak() }
+        compactAction(secondRow, "A−") { changeFont(-1f) }
+        compactAction(secondRow, "A+") { changeFont(1f) }
+        box.addView(secondRow, LinearLayout.LayoutParams(-1, -2))
+        body.post { drawPage() }
+    }
+
+    private fun calculatePageEnd(start: Int): Int {
+        if (start >= novel.length) return novel.length
+        val width = (body.width - body.paddingLeft - body.paddingRight).coerceAtLeast(dp(100))
+        val height = (body.height - body.paddingTop - body.paddingBottom).coerceAtLeast(dp(80))
+        val limit = minOf(novel.length, start + 16000)
+        val segment = novel.substring(start, limit)
+        val layout = StaticLayout.Builder.obtain(segment, 0, segment.length, body.paint, width)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(body.lineSpacingExtra, body.lineSpacingMultiplier)
+            .setIncludePad(body.includeFontPadding)
+            .build()
+
+        var lastVisibleLine = -1
+        for (line in 0 until layout.lineCount) {
+            if (layout.getLineBottom(line) <= height) lastVisibleLine = line else break
+        }
+        if (lastVisibleLine < 0) lastVisibleLine = 0
+        val consumed = layout.getLineEnd(lastVisibleLine).coerceAtLeast(1)
+        return (start + consumed).coerceAtMost(novel.length)
+    }
+
+    private fun drawPage() {
+        if (!::body.isInitialized || body.width <= 0 || body.height <= 0) return
+        if (novel.isBlank()) {
+            pageEnd = 0
+            body.text = "请先导入 TXT 或 EPUB 文件。"
+            meter.text = "空书架"
+            return
+        }
+        if (pos >= novel.length) {
+            pageEnd = novel.length
+            body.text = "本书已阅读完毕。\\n\\n返回书架后可以重新开始阅读。"
+            meter.text = "阅读完成 · 100%"
             save()
-            home()
+            return
+        }
+        pageEnd = calculatePageEnd(pos).coerceAtLeast((pos + 1).coerceAtMost(novel.length))
+        body.text = novel.substring(pos, pageEnd)
+        val percent = (pos * 100 / novel.length).coerceIn(0, 100)
+        meter.text = "$percent%   ·   点击屏幕左侧上一页，右侧下一页"
+        save()
+    }
+
+    private fun nextPage() {
+        if (novel.isBlank()) {
+            Toast.makeText(this, "请先导入一本小说", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (pos >= novel.length) {
+            stopAutoFlip()
+            Toast.makeText(this, "已经读到最后一页", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val next = pageEnd.coerceAtLeast((pos + 1).coerceAtMost(novel.length))
+        pos = next
+        if (pageHistory.isEmpty() || pageHistory.last() != pos) pageHistory.add(pos)
+        drawPage()
+    }
+
+    private fun previousPage() {
+        if (pageHistory.size > 1) {
+            pageHistory.removeAt(pageHistory.lastIndex)
+            pos = pageHistory.last()
+        } else if (pos > 0) {
+            // Fallback for progress saved by an older app version without page history.
+            pos = (pos - 1200).coerceAtLeast(0)
+            pageHistory.clear()
+            pageHistory.add(pos)
+        } else {
+            Toast.makeText(this, "已经是第一页", Toast.LENGTH_SHORT).show()
+            return
         }
         drawPage()
     }
 
-    private fun drawPage() {
-        if (!::body.isInitialized) return
-        val end = (pos + 1800).coerceAtMost(novel.length)
-        body.text = if (novel.isBlank()) "请先导入 TXT 或 EPUB 文件。" else novel.substring(pos, end)
-        meter.text = if (novel.isEmpty()) "0%" else (pos * 100 / novel.length).toString() + "%"
-        save()
+    private fun startAutoFlip() {
+        auto = true
+        h.removeCallbacks(flip)
+        h.postDelayed(flip, 15000)
+        Toast.makeText(this, "已开启自动翻页（每15秒）", Toast.LENGTH_SHORT).show()
+        reader()
+    }
+
+    private fun stopAutoFlip() {
+        auto = false
+        h.removeCallbacks(flip)
+    }
+
+    private fun speak() {
+        if (!ttsOk || novel.isEmpty()) {
+            Toast.makeText(this, "语音引擎尚未准备好，请稍后再试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val end = minOf(novel.length, maxOf(pageEnd, pos + 2000))
+        tts?.speak(novel.substring(pos, end), TextToSpeech.QUEUE_FLUSH, null, "novel-page")
+    }
+
+    private fun changeFont(delta: Float) {
+        fontSize = (fontSize + delta).coerceIn(16f, 30f)
+        pref.edit().putFloat("font_size", fontSize).apply()
+        body.textSize = fontSize
+        body.post { drawPage() }
     }
 
     private fun save() {
+        val history = JSONArray()
+        pageHistory.forEach { history.put(it) }
         pref.edit()
             .putString("book", book)
             .putString("novel", novel)
             .putInt("pos", pos.coerceIn(0, novel.length))
+            .putString("page_history", history.toString())
             .apply()
     }
 
@@ -263,11 +511,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun online() {
         box.removeAllViews()
-        box.addView(TextView(this).apply {
-            text = "正在加载公版书目…"
-            textSize = 18f
-            setTextColor(if (night) Color.WHITE else Color.BLACK)
+        box.addView(textView("在线书架 · 公版书目", 21f, ink(), true).apply {
+            setPadding(0, dp(8), 0, dp(15))
         })
+        box.addView(textView("正在加载书目…", 14f, mutedInk()))
         thread {
             try {
                 val connection = java.net.URL("https://gutendex.com/books/?page=1")
@@ -280,26 +527,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val books = (0 until minOf(results.length(), 25)).map { results.getJSONObject(it) }
                 runOnUiThread {
                     box.removeAllViews()
-                    box.addView(TextView(this).apply {
-                        text = "在线书架 · 公版书目"
-                        textSize = 20f
-                        setTextColor(if (night) Color.WHITE else Color.BLACK)
+                    box.addView(textView("在线书架 · 公版书目", 21f, ink(), true).apply {
+                        setPadding(0, dp(8), 0, dp(15))
                     })
                     books.forEach { item ->
                         val authors = item.optJSONArray("authors")
                         val author = if (authors != null && authors.length() > 0)
                             authors.getJSONObject(0).optString("name") else "作者未知"
-                        btn(box, item.optString("title") + "\n" + author) {
-                            Toast.makeText(this, "首版只展示书目，在线下载尚未实现。", Toast.LENGTH_LONG).show()
+                        action(box, item.optString("title") + "\\n" + author) {
+                            Toast.makeText(this, "当前版本仅展示公版书目，在线下载功能尚未开放。", Toast.LENGTH_LONG).show()
                         }
                     }
-                    btn(box, "返回书架") { home() }
+                    action(box, "返回书架") { home() }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 runOnUiThread {
                     box.removeAllViews()
-                    btn(box, "返回书架") { home() }
-                    Toast.makeText(this, "网络加载失败", Toast.LENGTH_SHORT).show()
+                    box.addView(textView("在线书目加载失败，请检查网络连接。", 14f, mutedInk()))
+                    action(box, "返回书架") { home() }
                 }
             }
         }
@@ -322,7 +567,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-        h.removeCallbacks(flip)
+        stopAutoFlip()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
