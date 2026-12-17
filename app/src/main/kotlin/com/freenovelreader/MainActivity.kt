@@ -57,6 +57,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var textColor = Color.rgb(48, 42, 32)
     private val webChapterUrls = mutableListOf<String>()
     private val webChapterNames = mutableListOf<String>()
+    private var webDirectoryUrl: String? = null
+    private var currentWebUrl: String? = null
     private var tts: TextToSpeech? = null
     private var ttsOk = false
     private var isReadingScreen = false
@@ -89,7 +91,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         fontSize = pref.getFloat("font_size", 19f).coerceIn(16f, 30f)
         paperColor = pref.getInt("paper_color", Color.rgb(218,207,183))
         textColor = pref.getInt("text_color", Color.rgb(48,42,32))
+        currentWebUrl = pref.getString("web_source_url", null)
+        webDirectoryUrl = pref.getString("web_directory_url", null)
         novel = pref.getString("novel", "") ?: ""
+        restoreChapterIndex()
+        restoreWebChapters()
         book = pref.getString("book", "欢迎使用") ?: "欢迎使用"
         pos = pref.getInt("pos", 0).coerceIn(0, novel.length)
         restorePageHistory()
@@ -255,6 +261,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     book = name.substringBeforeLast(".").ifBlank { name }
                     novel = content.replace("\r\n", "\n").replace('\r', '\n')
                     if (!name.lowercase(Locale.ROOT).endsWith(".epub")) buildTextChapters(novel)
+                    saveChapterIndex()
+                    pref.edit().putString("novel", novel).apply()
+                    currentWebUrl = null
+                    webDirectoryUrl = null
+                    webChapterUrls.clear(); webChapterNames.clear()
+                    pref.edit().remove("web_source_url").remove("web_directory_url").remove("web_chapters").apply()
                     pos = 0
                     pageEnd = 0
                     pageHistory.clear()
@@ -446,7 +458,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         compactAction(controls, "目录") { showChapterDialog() }
         compactAction(controls, "搜索全文") { searchWholeBook() }
-        compactAction(controls, "阅读设置") { showReaderSettings() }
+        compactAction(controls, "书签") { showBookmarks() }
+        compactAction(controls, "设置") { showReaderSettings() }
         box.addView(controls, LinearLayout.LayoutParams(-1, -2))
         body.post { drawPage() }
     }
@@ -517,10 +530,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         panel.addView(textView("阅读背景", 15f, mutedInk(), true))
         val paperRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(12)) }
         listOf("米黄" to Color.rgb(218,207,183), "浅黄" to Color.rgb(250,244,218), "护眼绿" to Color.rgb(211,226,204), "白色" to Color.WHITE, "浅灰" to Color.LTGRAY).forEach { pair ->
-            paperRow.addView(TextView(this).apply { text = pair.first; textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.DKGRAY); background = rounded(pair.second, 8); setPadding(dp(6),dp(10),dp(6),dp(10)); setOnClickListener { night=false; paperColor=pair.second; pref.edit().putBoolean("night",false).putInt("paper_color",paperColor).apply(); reader() } }, LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=dp(4) })
+            paperRow.addView(TextView(this).apply { text = pair.first; textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.DKGRAY); background = rounded(pair.second, 8); setPadding(dp(6),dp(10),dp(6),dp(10)); setOnClickListener { night=false; paperColor=pair.second; pref.edit().putBoolean("night",false).putInt("paper_color",paperColor).apply(); applyReadingTheme() } }, LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=dp(4) })
         }
         panel.addView(paperRow)
-        action(panel, "自定义文字颜色") { chooseTextColor() }
+        action(panel, "自定义背景颜色") { chooseCustomColor(true) }
+        action(panel, "字体颜色") { chooseTextColor() }
+        action(panel, "自定义字体颜色") { chooseCustomColor(false) }
         panel.addView(textView("语音朗读", 15f, mutedInk(), true))
         panel.addView(textView("连续朗读当前章节剩余内容，完成后自动停止。", 12f, mutedInk()).apply {
             setPadding(0, dp(3), 0, dp(8))
@@ -602,8 +617,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         if (pos >= novel.length) {
-            stopAutoFlip()
-            Toast.makeText(this, "已经读到最后一页", Toast.LENGTH_SHORT).show()
+            if (currentWebUrl != null && (!webNextUrl.isNullOrBlank() || webChapterUrls.indexOf(currentWebUrl) in 0 until (webChapterUrls.size - 1))) {
+                loadNextWebChapter()
+            } else {
+                stopAutoFlip()
+                Toast.makeText(this, "已经读到最后一页", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         val next = pageEnd.coerceAtLeast((pos + 1).coerceAtMost(novel.length))
@@ -681,9 +700,42 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             chapterTitles.add(match.groupValues[1].trim())
             chapterOffsets.add(match.range.first)
         }
+        saveChapterIndex()
+    }
+
+    private fun saveChapterIndex() {
+        val array = JSONArray()
+        for (i in chapterTitles.indices) array.put(JSONObject().put("title", chapterTitles[i]).put("offset", chapterOffsets.getOrElse(i) { 0 }))
+        pref.edit().putString("chapter_index", array.toString()).apply()
+    }
+
+    private fun restoreChapterIndex() {
+        chapterTitles.clear(); chapterOffsets.clear()
+        try {
+            val array = JSONArray(pref.getString("chapter_index", "[]") ?: "[]")
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val title = item.optString("title")
+                val offset = item.optInt("offset", -1)
+                if (title.isNotBlank() && offset in 0..novel.length) { chapterTitles.add(title); chapterOffsets.add(offset) }
+            }
+        } catch (_: Exception) { chapterTitles.clear(); chapterOffsets.clear() }
+        if (chapterTitles.isEmpty() && novel.isNotBlank()) buildTextChapters(novel)
     }
 
     private fun showChapterDialog() {
+        if (currentWebUrl != null) {
+            if (webChapterUrls.size >= 2) {
+                AlertDialog.Builder(this).setTitle("小说目录（${webChapterUrls.size}章）").setItems(webChapterNames.toTypedArray()) { _, which -> loadWebChapter(webChapterUrls[which]) }.setNegativeButton("取消", null).show()
+            } else if (!webDirectoryUrl.isNullOrBlank()) {
+                loadWebDirectory(webDirectoryUrl!!)
+            } else {
+                AlertDialog.Builder(this).setTitle("暂未找到完整目录")
+                    .setMessage("当前网址是章节页面，网页没有提供可识别的完整章节列表或目录入口。请先打开网站的小说目录页，再使用“读取目录”。应用不会把当前一章冒充整本书目录。")
+                    .setPositiveButton("知道了", null).show()
+            }
+            return
+        }
         if (webChapterUrls.isNotEmpty()) { AlertDialog.Builder(this).setTitle("小说目录").setItems(webChapterNames.toTypedArray()) { _, which -> loadWebChapter(webChapterUrls[which]) }.setNegativeButton("取消", null).show(); return }
         if (chapterOffsets.isEmpty()) {
             Toast.makeText(this, "当前书籍没有可用的章节目录；TXT 可尝试按章节标题识别。", Toast.LENGTH_LONG).show()
@@ -702,24 +754,123 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
 
+    private fun showBookmarks() {
+        val options = arrayOf("添加当前页书签", "查看已保存书签")
+        AlertDialog.Builder(this).setTitle("书签").setItems(options) { _, which ->
+            if (which == 0) {
+                val marks = try { JSONArray(pref.getString("bookmarks", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+                val exists = (0 until marks.length()).any { marks.optJSONObject(it)?.optInt("pos", -1) == pos }
+                if (!exists) marks.put(JSONObject().put("pos", pos).put("label", chapterTitles.getOrNull(chapterOffsets.indexOfLast { it <= pos }) ?: book))
+                pref.edit().putString("bookmarks", marks.toString()).apply()
+                Toast.makeText(this, if (exists) "此处已经有书签" else "已添加书签", Toast.LENGTH_SHORT).show()
+            } else {
+                val marks = try { JSONArray(pref.getString("bookmarks", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+                if (marks.length() == 0) {
+                    AlertDialog.Builder(this).setMessage("还没有保存书签。").setPositiveButton("确定", null).show()
+                } else {
+                    val labels = (0 until marks.length()).map { i ->
+                        val item = marks.optJSONObject(i) ?: JSONObject()
+                        val at = item.optInt("pos", 0).coerceIn(0, novel.length)
+                        val start = (at - 20).coerceAtLeast(0)
+                        val end = (at + 45).coerceAtMost(novel.length)
+                        item.optString("label", "书签") + " · " + novel.substring(start, end).replace("\n", " ")
+                    }.toTypedArray()
+                    AlertDialog.Builder(this).setTitle("已保存书签").setItems(labels) { _, i ->
+                        pos = marks.optJSONObject(i)?.optInt("pos", 0)?.coerceIn(0, novel.length) ?: 0
+                        pageHistory.clear(); pageHistory.add(pos); drawPage()
+                    }.setNegativeButton("关闭", null).show()
+                }
+            }
+        }.setNegativeButton("取消", null).show()
+    }
+
     private fun searchWholeBook() {
-        if (novel.isBlank()) { Toast.makeText(this,"请先打开小说",Toast.LENGTH_SHORT).show(); return }
-        val input=EditText(this).apply { hint="输入关键词"; setSingleLine(true) }
-        AlertDialog.Builder(this).setTitle("搜索全文").setView(input).setPositiveButton("搜索") { _,_ ->
-            val key=input.text.toString().trim()
-            if(key.isBlank()) return@setPositiveButton
-            val hits=mutableListOf<Int>(); var from=0
-            while(from<novel.length && hits.size<100) { val at=novel.indexOf(key,from,true); if(at<0)break; hits.add(at); from=at+key.length.coerceAtLeast(1) }
-            if(hits.isEmpty()){Toast.makeText(this,"没有找到关键词",Toast.LENGTH_SHORT).show();return@setPositiveButton}
-            val labels=hits.map { at -> val st=(at-25).coerceAtLeast(0); val en=(at+key.length+45).coerceAtMost(novel.length); "…"+novel.substring(st,en).replace("\n"," ")+"…" }
-            AlertDialog.Builder(this).setTitle("找到 " + hits.size + " 处").setItems(labels.toTypedArray()){_,which->pos=hits[which];pageHistory.clear();pageHistory.add(pos);drawPage()}.setNegativeButton("关闭",null).show()
-        }.setNegativeButton("取消",null).show()
+        if (novel.isBlank()) { Toast.makeText(this, "请先打开一本小说", Toast.LENGTH_SHORT).show(); return }
+        val input = EditText(this).apply { hint = "输入人名、地名或关键词"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle("搜索全文").setView(input)
+            .setPositiveButton("搜索") { _, _ ->
+                val key = input.text.toString().trim()
+                if (key.isBlank()) return@setPositiveButton
+                val hits = mutableListOf<Int>()
+                var from = 0
+                while (from < novel.length && hits.size < 300) {
+                    val at = novel.indexOf(key, from, ignoreCase = true)
+                    if (at < 0) break
+                    hits.add(at)
+                    from = at + key.length.coerceAtLeast(1)
+                }
+                if (hits.isEmpty()) {
+                    AlertDialog.Builder(this).setMessage("没有找到“" + key + "”。").setPositiveButton("确定", null).show()
+                } else {
+                    showSearchResults(key, hits)
+                }
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun showSearchResults(key: String, hits: List<Int>) {
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        lateinit var dialog: AlertDialog
+        hits.forEachIndexed { index, at ->
+            val start = (at - 45).coerceAtLeast(0)
+            val end = (at + key.length + 75).coerceAtMost(novel.length)
+            val chapterIndex = chapterOffsets.indexOfLast { it <= at }
+            val chapter = chapterTitles.getOrNull(chapterIndex) ?: if (currentWebUrl != null) book else "全文"
+            val snippet = (if (start > 0) "…" else "") + novel.substring(start, end).replace("\n", " ").replace(Regex("\\s+"), " ") + if (end < novel.length) "…" else ""
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = rounded(if (night) Color.rgb(45,47,51) else Color.rgb(248,246,240), 12)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    pos = at
+                    pageHistory.clear(); pageHistory.add(pos)
+                    drawPage()
+                    dialog.dismiss()
+                }
+            }
+            card.addView(textView((index + 1).toString() + ". " + chapter, 12f, accent(), true))
+            card.addView(textView(snippet, 15f, ink()).apply { maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(5), 0, 0) })
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        scroll.addView(list)
+        dialog = AlertDialog.Builder(this).setTitle("找到 " + hits.size + " 处：" + key).setView(scroll)
+            .setPositiveButton("关闭", null).create()
+        dialog.show()
+        dialog.window?.setLayout(-1, dp(560))
     }
 
     private fun chooseTextColor() {
         val colors=intArrayOf(Color.rgb(48,42,32),Color.BLACK,Color.DKGRAY,Color.rgb(65,80,62),Color.rgb(105,65,45),Color.WHITE)
         val names=arrayOf("深棕","黑色","深灰","墨绿","棕色","白色")
-        AlertDialog.Builder(this).setTitle("文字颜色").setItems(names){_,i->textColor=colors[i];pref.edit().putInt("text_color",textColor).apply();reader()}.setNegativeButton("取消",null).show()
+        AlertDialog.Builder(this).setTitle("文字颜色").setItems(names){_,i->textColor=colors[i];pref.edit().putInt("text_color",textColor).apply();applyReadingTheme()}.setNegativeButton("取消",null).show()
+    }
+
+    private fun chooseCustomColor(backgroundColor: Boolean) {
+        val initial = if (backgroundColor) paperColor else textColor
+        val hex = String.format("#%06X", 0xFFFFFF and initial)
+        val input = EditText(this).apply { setText(hex); hint = "#RRGGBB"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle(if (backgroundColor) "自定义背景颜色" else "自定义文字颜色")
+            .setMessage("输入十六进制颜色，例如 #DACEB7")
+            .setView(input).setPositiveButton("应用") { _, _ ->
+                try {
+                    val value = Color.parseColor(input.text.toString().trim())
+                    if (backgroundColor) paperColor = value else textColor = value
+                    pref.edit().putInt(if (backgroundColor) "paper_color" else "text_color", value).apply()
+                    night = false
+                    pref.edit().putBoolean("night", false).apply()
+                    applyReadingTheme()
+                } catch (_: Exception) {
+                    Toast.makeText(this, "颜色格式错误，请使用 #RRGGBB", Toast.LENGTH_LONG).show()
+                }
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun applyReadingTheme() {
+        if (::box.isInitialized) box.setBackgroundColor(pageBackground())
+        if (::body.isInitialized) { body.setBackgroundColor(pageBackground()); body.setTextColor(ink()); body.invalidate() }
+        if (::meter.isInitialized) meter.setTextColor(mutedInk())
     }
 
     private fun checkChineseTts() {
@@ -742,7 +893,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pageHistory.forEach { history.put(it) }
         pref.edit()
             .putString("book", book)
-            .putString("novel", novel)
             .putInt("pos", pos.coerceIn(0, novel.length))
             .putString("page_history", history.toString())
             .apply()
@@ -885,42 +1035,51 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Toast.makeText(this, "请输入有效的 http 或 https 网页地址", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "正在读取网页并清理广告…", Toast.LENGTH_SHORT).show()
+        val wasKnownChapter = webChapterUrls.contains(rawUrl)
+        Toast.makeText(this, "正在读取章节正文…", Toast.LENGTH_SHORT).show()
         thread {
             try {
                 val doc = Jsoup.connect(rawUrl)
                     .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
-                    .timeout(18000)
-                    .followRedirects(true)
-                    .get()
+                    .timeout(25000).followRedirects(true).get()
                 val extracted = extractNovelContent(doc)
-                if (extracted.second.length < 120) throw IllegalStateException("没有识别到足够正文；页面可能需要登录、动态加载或暂不支持")
+                if (extracted.second.length < 120) throw IllegalStateException("提取到的正文不足；网页可能使用动态加载、登录或反爬保护")
                 val title = extracted.first.ifBlank { doc.title().ifBlank { uri.host ?: "网页小说" } }
-                val next = doc.select("a[rel=next], a.next, a#next, a:matchesOwn(下一章|下页|下一页)").firstOrNull()?.absUrl("href")
+                val next = doc.select("a[rel=next], a.next, a#next, a:matchesOwn(下一章|下页)").firstOrNull()?.absUrl("href")
+                val directory = extractDirectoryUrl(doc)
+                val links = extractChapterLinks(doc)
                 runOnUiThread {
-                    book = title.take(80)
+                    book = title.take(100)
                     novel = extracted.second
-                    pos = 0
-                    pageEnd = 0
-                    pageHistory.clear()
-                    pageHistory.add(0)
-                    chapterTitles.clear()
-                    chapterOffsets.clear()
-                    chapterTitles.add(title.take(80))
-                    chapterOffsets.add(0)
-                    webChapterUrls.clear(); webChapterNames.clear()
-                    val links = extractChapterLinks(doc)
-                    webChapterUrls.addAll(links.map { it.first }); webChapterNames.addAll(links.map { it.second })
-                    if (webChapterUrls.isEmpty()) { webChapterUrls.add(rawUrl); webChapterNames.add(title.take(80)) }
-                    webNextUrl = next?.takeIf { it.startsWith("http") } ?: webChapterUrls.getOrNull(1)
-                    pref.edit().putString("web_source_url", rawUrl).putString("last_web_url", rawUrl).apply()
+                    pos = 0; pageEnd = 0
+                    pageHistory.clear(); pageHistory.add(0)
+                    chapterTitles.clear(); chapterOffsets.clear()
+                    chapterTitles.add(title.take(100)); chapterOffsets.add(0)
+                    if (!wasKnownChapter) {
+                        webChapterUrls.clear(); webChapterNames.clear()
+                        if (directory.isNullOrBlank()) webDirectoryUrl = null
+                        if (links.size >= 2) {
+                            webChapterUrls.addAll(links.map { it.first })
+                            webChapterNames.addAll(links.map { it.second })
+                        }
+                    }
+                    currentWebUrl = rawUrl
+                    if (!directory.isNullOrBlank()) webDirectoryUrl = directory
+                    val chapterIndex = webChapterUrls.indexOf(rawUrl)
+                    webNextUrl = if (chapterIndex >= 0) webChapterUrls.getOrNull(chapterIndex + 1)
+                        else next?.takeIf { it.startsWith("http") }
+                    val edit = pref.edit().putString("web_source_url", rawUrl)
+                        .putString("last_web_url", rawUrl).putString("novel", novel)
+                    if (!webDirectoryUrl.isNullOrBlank()) edit.putString("web_directory_url", webDirectoryUrl) else edit.remove("web_directory_url")
+                    edit.apply()
+                    persistWebChapters()
                     save()
                     reader()
-                    Toast.makeText(this, "已净化网页正文：$book", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "已读取章节正文：" + book, Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "网页读取失败：" + (e.message ?: "请检查网址或网络"), Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "网页读取失败：" + (e.message ?: "请检查网址和网络"), Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -928,21 +1087,102 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun loadWebChapter(url: String?) {
         if (url.isNullOrBlank()) {
-            Toast.makeText(this, "没有识别到下一章链接", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "没有找到下一章链接", Toast.LENGTH_SHORT).show()
             return
         }
         fetchWebChapter(url)
     }
 
+    private fun loadNextWebChapter() {
+        val index = webChapterUrls.indexOf(currentWebUrl)
+        val next = if (index >= 0) webChapterUrls.getOrNull(index + 1) else webNextUrl
+        if (next.isNullOrBlank()) {
+            Toast.makeText(this, "当前目录没有下一章。可先打开目录页重新读取章节列表。", Toast.LENGTH_LONG).show()
+        } else {
+            loadWebChapter(next)
+        }
+    }
+
+    private fun extractDirectoryUrl(doc: Document): String? {
+        val directoryWords = Regex("(目录|章节列表|全部章节|查看章节|返回书籍|全本)")
+        val pageHost = Uri.parse(doc.location()).host
+        return doc.select("a[href]").firstOrNull { link ->
+            val label = (link.text() + " " + link.attr("title") + " " + link.attr("aria-label") + " " + link.className() + " " + link.id()).trim()
+            val href = link.absUrl("href")
+            href.startsWith("http") && directoryWords.containsMatchIn(label) &&
+                (pageHost.isNullOrBlank() || Uri.parse(href).host == pageHost)
+        }?.absUrl("href")
+    }
 
     private fun extractChapterLinks(doc: Document): List<Pair<String,String>> {
-        val chapterPattern=Regex("(第[零〇一二三四五六七八九十百千万两0-9]+章|序章|楔子|正文)")
+        val chapterPattern = Regex("(第\\s*[零〇一二三四五六七八九十百千万两0-9]{1,8}\\s*[章节回卷篇部]|序章|楔子|终章|番外|chapter\\s*\\\\d+)", RegexOption.IGNORE_CASE)
+        val excluded = Regex("(上一章|下一章|上一页|下一页|返回目录|目录|收藏|下载)", RegexOption.IGNORE_CASE)
         return doc.select("a[href]").mapNotNull { link ->
-            val title=link.text().trim()
-            val url=link.absUrl("href")
-            if(url.startsWith("http") && title.length in 2..90 && chapterPattern.containsMatchIn(title)) url to title else null
-        }.distinctBy { it.first }.take(500)
+            val title = link.text().replace(Regex("\\s+"), " ").trim()
+            val url = link.absUrl("href")
+            if (url.startsWith("http") && title.length in 2..100 &&
+                chapterPattern.containsMatchIn(title) && !excluded.containsMatchIn(title)) url to title else null
+        }.distinctBy { it.first }.take(1000)
     }
+
+    private fun persistWebChapters() {
+        val array = JSONArray()
+        for (i in webChapterUrls.indices) array.put(JSONObject().put("url", webChapterUrls[i]).put("title", webChapterNames.getOrElse(i) { "第" + (i + 1) + "章" }))
+        pref.edit().putString("web_chapters", array.toString()).apply()
+    }
+
+    private fun restoreWebChapters() {
+        webChapterUrls.clear(); webChapterNames.clear()
+        try {
+            val array = JSONArray(pref.getString("web_chapters", "[]") ?: "[]")
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val url = item.optString("url")
+                if (url.startsWith("http")) { webChapterUrls.add(url); webChapterNames.add(item.optString("title", "第" + (i + 1) + "章")) }
+            }
+        } catch (_: Exception) { webChapterUrls.clear(); webChapterNames.clear() }
+    }
+
+    private fun loadWebDirectory(url: String) {
+        Toast.makeText(this, "正在读取完整章节目录…", Toast.LENGTH_SHORT).show()
+        thread {
+            try {
+                val gathered = linkedMapOf<String, String>()
+                val visited = mutableSetOf<String>()
+                var pageUrl: String? = url
+                var pageCount = 0
+                while (!pageUrl.isNullOrBlank() && pageCount < 20 && visited.add(pageUrl)) {
+                    val pageDoc = Jsoup.connect(pageUrl)
+                        .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+                        .timeout(20000).followRedirects(true).get()
+                    extractChapterLinks(pageDoc).forEach { gathered[it.first] = it.second }
+                    val nextPage = pageDoc.select("a[rel=next], a.next, a:matchesOwn(下一页|下页)").firstOrNull()?.absUrl("href")
+                    pageUrl = nextPage?.takeIf { next ->
+                        val candidate = Uri.parse(next)
+                        candidate.scheme in listOf("http", "https") && candidate.host == Uri.parse(url).host && !visited.contains(next)
+                    }
+                    pageCount++
+                    if (gathered.size >= 1000) break
+                }
+                runOnUiThread {
+                    if (gathered.size < 2) {
+                        AlertDialog.Builder(this).setTitle("没有提取到完整目录")
+                            .setMessage("目录页面已打开，但只识别到 " + gathered.size + " 个章节链接。该网站可能使用脚本生成目录，需要针对它的页面结构单独适配。")
+                            .setPositiveButton("知道了", null).show()
+                    } else {
+                        webChapterUrls.clear(); webChapterNames.clear()
+                        webChapterUrls.addAll(gathered.keys); webChapterNames.addAll(gathered.values)
+                        persistWebChapters()
+                        Toast.makeText(this, "已识别 " + gathered.size + " 个章节", Toast.LENGTH_LONG).show()
+                        showChapterDialog()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, "读取目录失败：" + (e.message ?: "网络错误"), Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
 
     private fun extractNovelContent(doc: Document): Pair<String, String> {
         val title = doc.select("h1").firstOrNull()?.text()?.takeIf { it.isNotBlank() } ?: doc.title()
@@ -1003,14 +1243,19 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (ttsOk) {
             val languageResult = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
             if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts?.setLanguage(Locale.getDefault())
+                runOnUiThread {
+                    Toast.makeText(this, "系统语音引擎没有可用的简体中文语音包。打开阅读设置中的“检查中文语音服务”查看解决办法。", Toast.LENGTH_LONG).show()
+                }
             }
             tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) { runOnUiThread { if (speechActive) speakNextChunk() } }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) { runOnUiThread { if (interrupted) { speechActive = false; updateControls() } } }
                 @Deprecated("Deprecated")
-                override fun onError(utteranceId: String?) { runOnUiThread { speechActive = false; updateControls() } }
+                override fun onError(utteranceId: String?) { runOnUiThread { speechActive = false; updateControls(); Toast.makeText(this@MainActivity, "语音朗读失败，请检查系统语音引擎。", Toast.LENGTH_LONG).show() } }
             })
+        } else {
+            runOnUiThread { Toast.makeText(this, "手机没有可用的文字转语音服务，请在系统设置中安装或启用 TTS 引擎。", Toast.LENGTH_LONG).show() }
         }
     }
 
