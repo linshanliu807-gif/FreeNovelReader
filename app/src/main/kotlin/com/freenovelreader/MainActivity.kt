@@ -191,6 +191,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         action(box, "导入 TXT / EPUB") { pick() }
         action(box, "网页小说 · 智能净化阅读") { webSource() }
+        action(box, "书源管理中心") { sourceManager() }
         action(box, "在线书架 · 公版书") { online() }
         action(box, if (night) "切换日间阅读底色" else "切换夜间模式") {
             night = !night
@@ -543,13 +544,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         readingStartedAt = 0L
     }
 
-    private fun webSource() {
+    private fun webSource(initialUrl: String? = null) {
         window.decorView.systemUiVisibility = 0
         box.removeAllViews()
         box.addView(textView("网页小说 · 智能净化", 23f, ink(), true).apply { setPadding(0, dp(8), 0, dp(8)) })
         box.addView(textView("粘贴小说章节网址，自动提取正文并过滤常见广告、弹窗和导航内容。", 14f, mutedInk()).apply { setPadding(0, 0, 0, dp(16)) })
         val urlInput = EditText(this).apply {
             hint = "https://网站/小说/章节.html"
+            setText(initialUrl ?: pref.getString("last_web_url", ""))
             textSize = 15f
             singleLine = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
@@ -560,8 +562,105 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         box.addView(urlInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         action(box, "提取正文并开始阅读", true) { fetchWebChapter(urlInput.text.toString().trim()) }
+        action(box, "管理已保存书源") { sourceManager() }
         action(box, "返回书架") { home() }
         box.addView(textView("仅整理你有权访问的网页内容，不绕过登录、付费墙或 DRM。部分动态网页可能暂不支持。", 12f, mutedInk()))
+    }
+
+    private fun sourceManager() {
+        window.decorView.systemUiVisibility = 0
+        box.removeAllViews()
+        box.addView(textView("书源管理中心", 23f, ink(), true).apply { setPadding(0, dp(8), 0, dp(6)) })
+        box.addView(textView("保存常用小说网站。点击书源可打开并粘贴章节地址；这里只保存名称和网址，不会自动登录网站。", 13f, mutedInk()).apply { setPadding(0, 0, 0, dp(15)) })
+        val nameInput = EditText(this).apply {
+            hint = "书源名称，例如：示例小说网"
+            textSize = 15f
+            singleLine = true
+            setTextColor(ink())
+            setHintTextColor(mutedInk())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(if (night) Color.rgb(48, 50, 55) else Color.WHITE, 14)
+        }
+        val urlInput = EditText(this).apply {
+            hint = "网站网址，例如：https://example.com"
+            textSize = 15f
+            singleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(ink())
+            setHintTextColor(mutedInk())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(if (night) Color.rgb(48, 50, 55) else Color.WHITE, 14)
+        }
+        box.addView(nameInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        box.addView(urlInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        action(box, "保存书源", true) {
+            val name = nameInput.text.toString().trim()
+            val url = urlInput.text.toString().trim()
+            val parsed = Uri.parse(url)
+            if (name.isBlank() || parsed.scheme !in listOf("http", "https") || parsed.host.isNullOrBlank()) {
+                Toast.makeText(this, "请填写名称和有效的 http/https 网址", Toast.LENGTH_LONG).show()
+            } else {
+                val sources = loadSources()
+                val normalized = url.trimEnd('/')
+                val index = (0 until sources.length()).firstOrNull {
+                    sources.optJSONObject(it)?.optString("url")?.trimEnd('/') == normalized
+                }
+                val item = JSONObject().put("name", name).put("url", url)
+                if (index != null) sources.put(index, item) else sources.put(item)
+                pref.edit().putString("web_sources", sources.toString()).apply()
+                Toast.makeText(this, "书源已保存", Toast.LENGTH_SHORT).show()
+                sourceManager()
+            }
+        }
+        val sources = loadSources()
+        box.addView(textView("已保存书源（${sources.length()}）", 16f, ink(), true).apply {
+            setPadding(0, dp(10), 0, dp(8))
+        })
+        if (sources.length() == 0) box.addView(textView("还没有书源。添加常用小说网站后，就能在这里快速打开。", 13f, mutedInk()))
+        for (i in 0 until sources.length()) {
+            val item = sources.optJSONObject(i) ?: continue
+            val name = item.optString("name", "未命名书源")
+            val url = item.optString("url")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(9), dp(8), dp(9))
+                background = rounded(if (night) Color.rgb(39, 41, 46) else Color.WHITE, 13)
+            }
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(textView(name, 15f, ink(), true))
+            info.addView(textView(url, 11f, mutedInk()))
+            row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(this).apply {
+                text = "打开"
+                textSize = 13f
+                setTextColor(accent())
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                setOnClickListener { webSource(url) }
+            })
+            row.addView(TextView(this).apply {
+                text = "删除"
+                textSize = 13f
+                setTextColor(Color.rgb(190, 75, 65))
+                setPadding(dp(10), dp(10), dp(8), dp(10))
+                setOnClickListener {
+                    val updated = loadSources()
+                    val target = (0 until updated.length()).firstOrNull {
+                        updated.optJSONObject(it)?.optString("url") == url
+                    }
+                    if (target != null) updated.remove(target)
+                    pref.edit().putString("web_sources", updated.toString()).apply()
+                    sourceManager()
+                }
+            })
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        action(box, "返回书架") { home() }
+    }
+
+    private fun loadSources(): JSONArray {
+        return try { JSONArray(pref.getString("web_sources", "[]") ?: "[]") }
+        catch (_: Exception) { JSONArray() }
     }
 
     private fun fetchWebChapter(rawUrl: String) {
@@ -590,7 +689,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     pageHistory.clear()
                     pageHistory.add(0)
                     webNextUrl = next?.takeIf { it.startsWith("http") }
-                    pref.edit().putString("web_source_url", rawUrl).apply()
+                    pref.edit().putString("web_source_url", rawUrl).putString("last_web_url", rawUrl).apply()
                     save()
                     reader()
                     Toast.makeText(this, "已净化网页正文：$book", Toast.LENGTH_SHORT).show()
