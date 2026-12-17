@@ -36,6 +36,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var box: LinearLayout
     private lateinit var body: TextView
     private lateinit var meter: TextView
+    private lateinit var controls: LinearLayout
+    private var controlsVisible = false
+    private var touchDownX = 0f
+    private var touchDownY = 0f
     private lateinit var pref: SharedPreferences
 
     private var novel = ""
@@ -66,7 +70,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         pref = getSharedPreferences("reader", MODE_PRIVATE)
         night = pref.getBoolean("night", false)
-        fontSize = pref.getFloat("font_size", 21f).coerceIn(16f, 30f)
+        fontSize = pref.getFloat("font_size", 19f).coerceIn(16f, 30f)
         novel = pref.getString("novel", "") ?: ""
         book = pref.getString("book", "欢迎使用") ?: "欢迎使用"
         pos = pref.getInt("pos", 0).coerceIn(0, novel.length)
@@ -149,6 +153,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun home() {
+        window.decorView.systemUiVisibility = 0
         stopAutoFlip()
         finishReadingSession()
         isReadingScreen = false
@@ -300,11 +305,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun reader() {
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        controlsVisible = false
         isReadingScreen = true
         startReadingSession()
         box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(12))
+            setPadding(dp(18), dp(4), dp(18), dp(8))
             setBackgroundColor(pageBackground())
         }
         setContentView(box)
@@ -338,15 +345,25 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         body = TextView(this).apply {
             textSize = fontSize
             setTextColor(ink())
-            setLineSpacing(dp(11).toFloat(), 1.18f)
+            setLineSpacing(dp(6).toFloat(), 1.22f)
             includeFontPadding = true
             gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(5), dp(15), dp(5), dp(12))
+            setPadding(dp(7), dp(8), dp(7), dp(8))
             setOnTouchListener { view, event ->
-                if (event.action == MotionEvent.ACTION_UP) {
-                    if (event.x < view.width * 0.34f) previousPage() else nextPage()
-                    true
-                } else true
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> { touchDownX = event.x; touchDownY = event.y; true }
+                    MotionEvent.ACTION_UP -> {
+                        val dx = event.x - touchDownX
+                        val dy = event.y - touchDownY
+                        if (kotlin.math.abs(dx) > dp(45) && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                            if (dx < 0) nextPage() else previousPage()
+                        } else if (event.x < view.width * 0.30f) previousPage()
+                        else if (event.x > view.width * 0.70f) nextPage()
+                        else toggleReaderControls()
+                        true
+                    }
+                    else -> true
+                }
             }
             addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 val width = right - left
@@ -366,25 +383,32 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         box.addView(meter, LinearLayout.LayoutParams(-1, -2))
 
-        val firstRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        compactAction(firstRow, "上一页") { previousPage() }
-        compactAction(firstRow, "下一页") { nextPage() }
-        box.addView(firstRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-
-        val secondRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        compactAction(secondRow, if (auto) "停止自动" else "自动翻页") {
-            if (auto) {
-                stopAutoFlip()
-                reader()
-            } else {
-                startAutoFlip()
-            }
+        controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, dp(5), 0, dp(4))
         }
-        compactAction(secondRow, "语音朗读") { speak() }
-        compactAction(secondRow, "A−") { changeFont(-1f) }
-        compactAction(secondRow, "A+") { changeFont(1f) }
-        box.addView(secondRow, LinearLayout.LayoutParams(-1, -2))
+        compactAction(controls, if (auto) "停止自动" else "自动翻页") {
+            if (auto) stopAutoFlip() else startAutoFlip()
+            updateControls()
+        }
+        compactAction(controls, "朗读") { speak() }
+        compactAction(controls, "A−") { changeFont(-1f) }
+        compactAction(controls, "A+") { changeFont(1f) }
+        box.addView(controls, LinearLayout.LayoutParams(-1, -2))
         body.post { drawPage() }
+    }
+
+    private fun toggleReaderControls() {
+        controlsVisible = !controlsVisible
+        updateControls()
+    }
+
+    private fun updateControls() {
+        if (!::controls.isInitialized) return
+        controls.visibility = if (controlsVisible) View.VISIBLE else View.GONE
+        if (controls.childCount > 0) (controls.getChildAt(0) as? TextView)?.text = if (auto) "停止自动" else "自动翻页"
     }
 
     private fun calculatePageEnd(start: Int): Int {
@@ -426,7 +450,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pageEnd = calculatePageEnd(pos).coerceAtLeast((pos + 1).coerceAtMost(novel.length))
         body.text = novel.substring(pos, pageEnd)
         val percent = (pos * 100 / novel.length).coerceIn(0, 100)
-        meter.text = "$percent%   ·   点击屏幕左侧上一页，右侧下一页"
+        meter.text = "$percent%   ·   左右点按或滑动翻页 · 中间点按显示设置"
         save()
     }
 
