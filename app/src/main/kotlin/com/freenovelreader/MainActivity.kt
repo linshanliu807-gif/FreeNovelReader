@@ -66,6 +66,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speechText = ""
     private var speechOffset = 0
     private var speechActive = false
+    private var speechSettingsButton: TextView? = null
+    private var autoSettingsButton: TextView? = null
 
     private val h = Handler(Looper.getMainLooper())
     private val flip = object : Runnable {
@@ -165,6 +167,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun home() {
         window.decorView.systemUiVisibility = 0
         stopAutoFlip()
+        stopSpeech()
         finishReadingSession()
         isReadingScreen = false
         box = LinearLayout(this).apply {
@@ -370,6 +373,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(6), 0, dp(14), 0)
             setOnClickListener {
                 stopAutoFlip()
+                stopSpeech()
                 save()
                 home()
             }
@@ -434,15 +438,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             visibility = View.GONE
             setPadding(0, dp(5), 0, dp(4))
         }
-        compactAction(controls, if (auto) "停止自动" else "自动翻页") {
-            if (auto) stopAutoFlip() else startAutoFlip()
-            updateControls()
-        }
-        compactAction(controls, if (speechActive) "停止朗读" else "连续朗读") { if (speechActive) stopSpeech() else speak() }
         compactAction(controls, "目录") { showChapterDialog() }
         compactAction(controls, "下一章") { loadWebChapter(webNextUrl) }
-        compactAction(controls, "A−") { changeFont(-1f) }
-        compactAction(controls, "A+") { changeFont(1f) }
+        compactAction(controls, "阅读设置") { showReaderSettings() }
         box.addView(controls, LinearLayout.LayoutParams(-1, -2))
         body.post { drawPage() }
     }
@@ -455,8 +453,90 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun updateControls() {
         if (!::controls.isInitialized) return
         controls.visibility = if (controlsVisible) View.VISIBLE else View.GONE
-        if (controls.childCount > 0) (controls.getChildAt(0) as? TextView)?.text = if (auto) "停止自动" else "自动翻页"
-        if (controls.childCount > 1) (controls.getChildAt(1) as? TextView)?.text = if (speechActive) "停止朗读" else "连续朗读"
+        speechSettingsButton?.text = if (speechActive) "停止语音朗读" else "开始语音朗读"
+        autoSettingsButton?.text = if (auto) "关闭自动阅读" else "开启自动阅读"
+    }
+
+    private fun showReaderSettings() {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        panel.addView(textView("字体大小", 15f, mutedInk(), true))
+        val fontRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(16))
+        }
+        val fontValue = textView(fontSize.toInt().toString() + " 号", 17f, ink(), true).apply {
+            gravity = Gravity.CENTER
+        }
+        fun fontButton(label: String, delta: Float): TextView = TextView(this).apply {
+            text = label
+            textSize = 19f
+            setTextColor(ink())
+            gravity = Gravity.CENTER
+            background = rounded(if (night) Color.rgb(48, 50, 55) else Color.rgb(242, 239, 232), 12)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            setOnClickListener {
+                changeFont(delta)
+                fontValue.text = fontSize.toInt().toString() + " 号"
+            }
+        }
+        fontRow.addView(fontButton("A−", -1f))
+        fontRow.addView(fontValue, LinearLayout.LayoutParams(0, -2, 1f))
+        fontRow.addView(fontButton("A+", 1f))
+        panel.addView(fontRow)
+
+        panel.addView(textView("自动阅读", 15f, mutedInk(), true))
+        panel.addView(textView("每15秒自动翻页，可随时关闭。", 12f, mutedInk()).apply {
+            setPadding(0, dp(3), 0, dp(8))
+        })
+        val autoButton = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(accent(), 12)
+            setOnClickListener {
+                if (auto) stopAutoFlip() else startAutoFlip()
+                updateControls()
+            }
+        }
+        autoSettingsButton = autoButton
+        panel.addView(autoButton, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(18)
+        })
+
+        panel.addView(textView("语音朗读", 15f, mutedInk(), true))
+        panel.addView(textView("连续朗读当前章节剩余内容，完成后自动停止。", 12f, mutedInk()).apply {
+            setPadding(0, dp(3), 0, dp(8))
+        })
+        val speechButton = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(accent(), 12)
+            setOnClickListener {
+                if (speechActive) stopSpeech() else speak()
+                updateControls()
+            }
+        }
+        speechSettingsButton = speechButton
+        panel.addView(speechButton, LinearLayout.LayoutParams(-1, -2))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("阅读设置")
+            .setView(panel)
+            .setPositiveButton("完成", null)
+            .create()
+        dialog.setOnDismissListener {
+            speechSettingsButton = null
+            autoSettingsButton = null
+        }
+        dialog.show()
+        updateControls()
     }
 
     private fun calculatePageEnd(start: Int): Int {
@@ -538,13 +618,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         auto = true
         h.removeCallbacks(flip)
         h.postDelayed(flip, 15000)
-        Toast.makeText(this, "已开启自动翻页（每15秒）", Toast.LENGTH_SHORT).show()
-        reader()
+        Toast.makeText(this, "已开启自动阅读（每15秒翻页）", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopAutoFlip() {
         auto = false
         h.removeCallbacks(flip)
+        updateControls()
     }
 
     private fun speak() {
