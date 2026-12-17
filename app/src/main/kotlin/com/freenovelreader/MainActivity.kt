@@ -52,6 +52,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var pageEnd = 0
     private var night = false
     private var auto = false
+    private var autoFlipSeconds = 15
     private var fontSize = 21f
     private var paperColor = Color.rgb(218, 207, 183)
     private var textColor = Color.rgb(48, 42, 32)
@@ -81,7 +82,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         override fun run() {
             if (!auto) return
             nextPage()
-            if (auto) h.postDelayed(this, 15000)
+            if (auto) h.postDelayed(this, autoFlipSeconds * 1000L)
         }
     }
 
@@ -89,6 +90,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         pref = getSharedPreferences("reader", MODE_PRIVATE)
         night = pref.getBoolean("night", false)
+        autoFlipSeconds = pref.getInt("auto_flip_seconds", 15).coerceIn(5, 60)
         fontSize = pref.getFloat("font_size", 19f).coerceIn(16f, 30f)
         paperColor = pref.getInt("paper_color", Color.rgb(218,207,183))
         textColor = pref.getInt("text_color", Color.rgb(48,42,32))
@@ -509,9 +511,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         panel.addView(fontRow)
 
         panel.addView(textView("自动阅读", 15f, mutedInk(), true))
-        panel.addView(textView("每15秒自动翻页，可随时关闭。", 12f, mutedInk()).apply {
+        panel.addView(textView("每${autoFlipSeconds}秒自动翻页，可自定义速度。", 12f, mutedInk()).apply {
             setPadding(0, dp(3), 0, dp(8))
         })
+        action(panel, "设置自动翻页速度") { chooseAutoFlipSpeed() }
         val autoButton = TextView(this).apply {
             textSize = 15f
             setTextColor(Color.WHITE)
@@ -652,10 +655,30 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         drawPage()
     }
 
+    private fun chooseAutoFlipSpeed() {
+        val values = intArrayOf(5, 8, 10, 15, 20, 30, 45, 60)
+        val labels = values.map { "$it 秒" }.toTypedArray()
+        val selected = values.indexOf(autoFlipSeconds).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("自动翻页间隔")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                autoFlipSeconds = values[which]
+                pref.edit().putInt("auto_flip_seconds", autoFlipSeconds).apply()
+                if (auto) {
+                    h.removeCallbacks(flip)
+                    h.postDelayed(flip, autoFlipSeconds * 1000L)
+                }
+                dialog.dismiss()
+                Toast.makeText(this, "已设置为每${autoFlipSeconds}秒翻页", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun startAutoFlip() {
         auto = true
         h.removeCallbacks(flip)
-        h.postDelayed(flip, 15000)
+        h.postDelayed(flip, autoFlipSeconds * 1000L)
         Toast.makeText(this, "已开启自动阅读（每15秒翻页）", Toast.LENGTH_SHORT).show()
     }
 
@@ -1128,11 +1151,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun extractChapterLinks(doc: Document): List<Pair<String,String>> {
         val chapterPattern = Regex("(第\\s*[零〇一二三四五六七八九十百千万两0-9]{1,8}\\s*[章节回卷篇部]|序章|楔子|终章|番外|chapter\\s*\\d+)", RegexOption.IGNORE_CASE)
         val excluded = Regex("(上一章|下一章|上一页|下一页|返回目录|目录|收藏|下载)", RegexOption.IGNORE_CASE)
+        val pageHost = Uri.parse(doc.location()).host
         return doc.select("a[href]").mapNotNull { link ->
             val title = link.text().replace(Regex("\\s+"), " ").trim()
             val url = link.absUrl("href")
-            if (url.startsWith("http") && title.length in 2..100 &&
-                chapterPattern.containsMatchIn(title) && !excluded.containsMatchIn(title)) url to title else null
+            val linkHost = try { Uri.parse(url).host } catch (_: Exception) { null }
+            val context = link.parent()?.parent()?.let { it.className() + " " + it.id() } ?: ""
+            val noisyContext = Regex("(recommend|related|rank|hot|footer|nav|advert|comment)", RegexOption.IGNORE_CASE)
+            if (url.startsWith("http") && linkHost == pageHost && title.length in 2..100 &&
+                chapterPattern.containsMatchIn(title) && !excluded.containsMatchIn(title) &&
+                !noisyContext.containsMatchIn(context)) url to title else null
         }.distinctBy { it.first }.take(1000)
     }
 
