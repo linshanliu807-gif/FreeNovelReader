@@ -63,6 +63,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsOk = false
     private var chineseTtsReady = false
+    private var speechRate = 1.0f
     private var isReadingScreen = false
     private var readingStartedAt = 0L
     private var lastBodyWidth = 0
@@ -91,6 +92,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pref = getSharedPreferences("reader", MODE_PRIVATE)
         night = pref.getBoolean("night", false)
         autoFlipSeconds = pref.getInt("auto_flip_seconds", 15).coerceIn(5, 60)
+        speechRate = pref.getFloat("speech_rate", 1.0f).coerceIn(0.6f, 1.6f)
         fontSize = pref.getFloat("font_size", 19f).coerceIn(16f, 30f)
         paperColor = pref.getInt("paper_color", Color.rgb(218,207,183))
         textColor = pref.getInt("text_color", Color.rgb(48,42,32))
@@ -558,6 +560,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         speechSettingsButton = speechButton
         panel.addView(speechButton, LinearLayout.LayoutParams(-1, -2))
+        action(panel, "语音朗读速度（当前 ${speechRate} 倍）") { chooseSpeechRate() }
         action(panel, "检查中文语音服务") { checkChineseTts() }
 
         val dialog = AlertDialog.Builder(this)
@@ -694,6 +697,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Toast.makeText(this, "简体中文语音尚未就绪。请在阅读设置中点击“检查中文语音服务”，安装或启用中文语音数据。", Toast.LENGTH_LONG).show()
             return
         }
+        tts?.setSpeechRate(speechRate)
         speechText = novel
         speechOffset = pos.coerceIn(0, novel.length)
         speechActive = true
@@ -718,6 +722,23 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             updateControls()
             Toast.makeText(this, "系统语音引擎未能开始朗读，请检查中文语音数据。", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun chooseSpeechRate() {
+        val rates = floatArrayOf(0.7f, 0.85f, 1.0f, 1.15f, 1.3f, 1.5f)
+        val labels = arrayOf("0.7 倍（较慢）", "0.85 倍", "1.0 倍（标准）", "1.15 倍", "1.3 倍", "1.5 倍（较快）")
+        val selected = rates.indices.minByOrNull { kotlin.math.abs(rates[it] - speechRate) } ?: 2
+        AlertDialog.Builder(this)
+            .setTitle("语音朗读速度")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                speechRate = rates[which]
+                pref.edit().putFloat("speech_rate", speechRate).apply()
+                tts?.setSpeechRate(speechRate)
+                dialog.dismiss()
+                Toast.makeText(this, "语音速度已设为 " + labels[which], Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun stopSpeech() {
