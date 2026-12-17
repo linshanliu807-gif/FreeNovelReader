@@ -61,6 +61,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var currentWebUrl: String? = null
     private var tts: TextToSpeech? = null
     private var ttsOk = false
+    private var chineseTtsReady = false
     private var isReadingScreen = false
     private var readingStartedAt = 0L
     private var lastBodyWidth = 0
@@ -626,6 +627,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         val next = pageEnd.coerceAtLeast((pos + 1).coerceAtMost(novel.length))
+        if (next >= novel.length && currentWebUrl != null) {
+            loadNextWebChapter()
+            return
+        }
         pos = next
         if (pageHistory.isEmpty() || pageHistory.last() != pos) pageHistory.add(pos)
         drawPage()
@@ -661,8 +666,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun speak() {
-        if (!ttsOk || novel.isEmpty()) {
-            Toast.makeText(this, "语音引擎尚未准备好，请检查手机是否安装中文语音服务", Toast.LENGTH_LONG).show()
+        if (!ttsOk || !chineseTtsReady || novel.isEmpty()) {
+            Toast.makeText(this, "简体中文语音尚未就绪。请在阅读设置中点击“检查中文语音服务”，安装或启用中文语音数据。", Toast.LENGTH_LONG).show()
             return
         }
         speechText = novel
@@ -882,6 +887,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val engine=tts
         if(engine==null || !ttsOk){AlertDialog.Builder(this).setTitle("语音服务未就绪").setMessage("TTS 是手机的文字转语音服务。请在系统设置中搜索“文字转语音”，启用一个引擎，并安装简体中文语音数据。").setPositiveButton("打开系统设置"){_,_->try{startActivity(Intent("com.android.settings.TTS_SETTINGS"))}catch(_:Exception){}}.setNegativeButton("取消",null).show();return}
         val result=engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        chineseTtsReady = result >= TextToSpeech.LANG_AVAILABLE
         val msg=when(result){TextToSpeech.LANG_MISSING_DATA->"引擎已安装，但缺少简体中文语音数据。请进入引擎设置下载中文语音包。";TextToSpeech.LANG_NOT_SUPPORTED->"当前引擎不支持简体中文，请更换支持中文的 TTS 引擎。";else->"中文语音可用。现在可以开始朗读。"}
         AlertDialog.Builder(this).setTitle("中文语音检查").setMessage(msg).setPositiveButton("语音设置"){_,_->try{startActivity(Intent("com.android.settings.TTS_SETTINGS"))}catch(_:Exception){}}.setNegativeButton("完成",null).show()
     }
@@ -1247,7 +1253,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         ttsOk = status == TextToSpeech.SUCCESS
         if (ttsOk) {
             val languageResult = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
-            if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            chineseTtsReady = languageResult >= TextToSpeech.LANG_AVAILABLE
+            if (!chineseTtsReady) {
                 runOnUiThread {
                     Toast.makeText(this, "系统语音引擎没有可用的简体中文语音包。打开阅读设置中的“检查中文语音服务”查看解决办法。", Toast.LENGTH_LONG).show()
                 }
@@ -1260,6 +1267,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 override fun onError(utteranceId: String?) { runOnUiThread { speechActive = false; updateControls(); Toast.makeText(this@MainActivity, "语音朗读失败，请检查系统语音引擎。", Toast.LENGTH_LONG).show() } }
             })
         } else {
+            chineseTtsReady = false
             runOnUiThread { Toast.makeText(this, "手机没有可用的文字转语音服务，请在系统设置中安装或启用 TTS 引擎。", Toast.LENGTH_LONG).show() }
         }
     }
