@@ -217,6 +217,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (novel.isEmpty()) pick() else reader()
         }
         action(box, "导入 TXT / EPUB") { pick() }
+        action(box, "我的书架") { showLibrary(false) }
+        action(box, "阅读历史") { showLibrary(true) }
         action(box, "网页小说 · 智能净化阅读") { webSource() }
         action(box, "书源管理中心") { sourceManager() }
         action(box, "在线书架 · 公版书") { online() }
@@ -948,6 +950,46 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return "book_progress_" + (book + "|" + novel.length + "|" + novel.hashCode()).hashCode()
     }
 
+    private fun libraryId(title: String, content: String): String =
+        (title + "|" + content.length + "|" + content.hashCode()).hashCode().toUInt().toString(16)
+
+    private fun loadLibraryIndex(): JSONArray = try {
+        JSONArray(pref.getString("library_index", "[]") ?: "[]")
+    } catch (_: Exception) { JSONArray() }
+
+    private fun saveLibraryEntry() {
+        if (novel.isBlank()) return
+        val id = libraryId(book, novel)
+        val fileName = "library_" + id + ".txt"
+        try { openFileOutput(fileName, MODE_PRIVATE).use { it.write(novel.toByteArray(Charsets.UTF_8)) } }
+        catch (_: Exception) { return }
+        val index = loadLibraryIndex()
+        val existing = (0 until index.length()).firstOrNull { index.optJSONObject(it)?.optString("id") == id }
+        val item = JSONObject()
+            .put("id", id).put("title", book).put("file", fileName)
+            .put("length", novel.length).put("position", pos.coerceIn(0, novel.length))
+            .put("progress", if (novel.isEmpty()) 0 else (pos * 100 / novel.length).coerceIn(0, 100))
+            .put("updated", System.currentTimeMillis())
+            .put("type", if (!currentWebUrl.isNullOrBlank()) "网页" else "本地")
+            .put("url", currentWebUrl ?: "")
+        if (existing != null) index.put(existing, item) else index.put(item)
+        val sorted = (0 until index.length()).mapNotNull { index.optJSONObject(it) }.sortedByDescending { it.optLong("updated") }
+        val rebuilt = JSONArray()
+        sorted.take(300).forEach { rebuilt.put(it) }
+        pref.edit().putString("library_index", rebuilt.toString()).apply()
+
+        val history = try { JSONArray(pref.getString("reading_history", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+        val hItem = JSONObject().put("id", id).put("title", book)
+            .put("position", pos.coerceIn(0, novel.length))
+            .put("progress", if (novel.isEmpty()) 0 else (pos * 100 / novel.length).coerceIn(0, 100))
+            .put("time", System.currentTimeMillis())
+        val entries = (0 until history.length()).mapNotNull { history.optJSONObject(it) }.filterNot { it.optString("id") == id }
+        val newHistory = JSONArray()
+        newHistory.put(hItem)
+        entries.take(199).forEach { newHistory.put(it) }
+        pref.edit().putString("reading_history", newHistory.toString()).apply()
+    }
+
     private fun save() {
         val history = JSONArray()
         pageHistory.forEach { history.put(it) }
@@ -959,6 +1001,80 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .putInt(bookProgressKey() + "_pos", safePos)
             .putString(bookProgressKey() + "_history", history.toString())
             .apply()
+        saveLibraryEntry()
+    }
+
+    private fun showLibrary(historyMode: Boolean) {
+        window.decorView.systemUiVisibility = 0
+        box.removeAllViews()
+        box.addView(textView(if (historyMode) "阅读历史" else "我的书架", 24f, ink(), true).apply { setPadding(0, dp(8), 0, dp(8)) })
+        box.addView(textView(if (historyMode) "按最近阅读时间排列，点击可继续阅读。" else "导入的 TXT、EPUB 和网页小说会保存在这里。", 13f, mutedInk()).apply { setPadding(0, 0, 0, dp(14)) })
+        val items = if (historyMode) {
+            val history = try { JSONArray(pref.getString("reading_history", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+            (0 until history.length()).mapNotNull { history.optJSONObject(it) }
+        } else {
+            val index = loadLibraryIndex()
+            (0 until index.length()).mapNotNull { index.optJSONObject(it) }
+        }
+        if (items.isEmpty()) box.addView(textView(if (historyMode) "还没有阅读记录。打开一本书后，这里会自动记录。" else "书架还是空的。先导入 TXT / EPUB，或打开网页小说。", 14f, mutedInk()).apply { setPadding(0, dp(18), 0, dp(18)) })
+        items.forEach { item ->
+            val id = item.optString("id")
+            val title = item.optString("title", "未命名书籍")
+            val percent = item.optInt("progress", 0).coerceIn(0, 100)
+            val stamp = item.optLong(if (historyMode) "time" else "updated")
+            val date = java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(java.util.Date(stamp))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(13), dp(12), dp(10))
+                background = rounded(if (night) Color.rgb(39, 41, 46) else Color.WHITE, 14)
+            }
+            row.addView(textView(title, 16f, ink(), true))
+            row.addView(textView(item.optString("type", "本地") + " · 阅读进度 " + percent + "% · " + date, 12f, mutedInk()).apply { setPadding(0, dp(5), 0, dp(8)) })
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(textView("继续阅读", 13f, accent(), true).apply {
+                setPadding(0, dp(8), dp(20), dp(5))
+                setOnClickListener { openLibraryBook(id) }
+            })
+            if (!historyMode) actions.addView(textView("删除", 13f, Color.rgb(190, 75, 65)).apply {
+                setPadding(dp(16), dp(8), dp(10), dp(5))
+                setOnClickListener {
+                    val current = loadLibraryIndex()
+                    val at = (0 until current.length()).firstOrNull { current.optJSONObject(it)?.optString("id") == id }
+                    if (at != null) {
+                        val removed = current.optJSONObject(at)
+                        try { deleteFile(removed?.optString("file") ?: "") } catch (_: Exception) {}
+                        current.remove(at)
+                        pref.edit().putString("library_index", current.toString()).apply()
+                        showLibrary(false)
+                    }
+                }
+            })
+            row.addView(actions)
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+        }
+        action(box, "返回首页") { home() }
+    }
+
+    private fun openLibraryBook(id: String) {
+        val index = loadLibraryIndex()
+        val item = (0 until index.length()).mapNotNull { index.optJSONObject(it) }.firstOrNull { it.optString("id") == id }
+        if (item == null) {
+            Toast.makeText(this, "书籍记录不存在", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            novel = openFileInput(item.optString("file")).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            book = item.optString("title", "未命名书籍")
+            currentWebUrl = item.optString("url").takeIf { it.startsWith("http") }
+            pos = 0
+            pageHistory.clear()
+            pageHistory.add(0)
+            restoreBookProgress()
+            save()
+            reader()
+        } catch (_: Exception) {
+            Toast.makeText(this, "书籍文件无法读取，请重新导入。", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun restoreBookProgress() {
