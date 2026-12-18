@@ -1592,6 +1592,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
     }
+    @Deprecated("Deprecated in Android API; delegated here to preserve reader navigation")
+    override fun onBackPressed() {
+        if (isReadingScreen) {
+            stopAutoFlip()
+            stopSpeech()
+            save()
+            home()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (isReadingScreen && event?.repeatCount == 0) {
+            when (keyCode) {
+                android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> { nextPage(); return true }
+                android.view.KeyEvent.KEYCODE_VOLUME_UP -> { previousPage(); return true }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onInit(status: Int) {
         ttsOk = status == TextToSpeech.SUCCESS
         if (ttsOk) {
