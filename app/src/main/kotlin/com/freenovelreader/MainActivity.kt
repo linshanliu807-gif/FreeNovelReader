@@ -75,6 +75,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speechText = ""
     private var speechOffset = 0
     private var speechChunkEnd = 0
+    private var speechLimit = 0
     private var speechUtteranceCounter = 0
     private var speechActive = false
     private var speechSettingsButton: TextView? = null
@@ -482,7 +483,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun updateControls() {
         if (!::controls.isInitialized) return
         controls.visibility = if (controlsVisible) View.VISIBLE else View.GONE
-        speechSettingsButton?.text = if (speechActive) "停止语音朗读" else "开始语音朗读"
+        speechSettingsButton?.text = if (speechActive) "暂停朗读" else "开始 / 继续朗读"
         autoSettingsButton?.text = if (auto) "关闭自动阅读" else "开启自动阅读"
     }
 
@@ -548,7 +549,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         action(panel, "字体颜色") { chooseTextColor() }
         action(panel, "自定义字体颜色") { chooseCustomColor(false) }
         panel.addView(textView("语音朗读", 15f, mutedInk(), true))
-        panel.addView(textView("连续朗读当前章节剩余内容，完成后自动停止。", 12f, mutedInk()).apply {
+        panel.addView(textView("从当前段落朗读到本章结束；暂停后可从当前位置继续。", 12f, mutedInk()).apply {
             setPadding(0, dp(3), 0, dp(8))
         })
         val speechButton = TextView(this).apply {
@@ -687,7 +688,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         auto = true
         h.removeCallbacks(flip)
         h.postDelayed(flip, autoFlipSeconds * 1000L)
-        Toast.makeText(this, "已开启自动阅读（每15秒翻页）", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已开启自动阅读（每" + autoFlipSeconds + "秒翻页）", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopAutoFlip() {
@@ -704,6 +705,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         tts?.setSpeechRate(speechRate)
         speechText = novel
         speechOffset = pos.coerceIn(0, novel.length)
+        speechLimit = chapterOffsets.firstOrNull { it > speechOffset } ?: novel.length
         speechChunkEnd = speechOffset
         speechActive = true
         speakNextChunk()
@@ -711,12 +713,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun speakNextChunk() {
-        if (!speechActive || speechOffset >= speechText.length) {
+        if (!speechActive || speechOffset >= speechLimit) {
             speechActive = false
             updateControls()
             return
         }
-        var end = minOf(speechText.length, speechOffset + 420)
+        var end = minOf(speechLimit, speechOffset + 420)
         val floor = minOf(speechOffset + 120, end)
         val boundary = speechText.indexOfAny(charArrayOf('。', '！', '？', '；', '，', '\n'), floor)
         if (boundary in floor until end) end = boundary + 1
