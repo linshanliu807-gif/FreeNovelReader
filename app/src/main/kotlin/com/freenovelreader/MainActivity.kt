@@ -1515,7 +1515,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 if (cleaned.length < 500) throw IllegalStateException("下载内容不完整，请稍后重试")
                 runOnUiThread {
                     book = item.title
-                    novel = cleaned.replace("\\r\\n", "\\n").replace('\\r', '\\n')
+                    novel = cleaned.replace("\r\n", "\n").replace('\r', '\n')
                     currentWebUrl = null
                     webDirectoryUrl = null
                     webChapterUrls.clear()
