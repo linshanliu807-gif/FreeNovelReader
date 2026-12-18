@@ -79,6 +79,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speechLimit = 0
     private var speechUtteranceCounter = 0
     private var pageAnimating = false
+    private var isHomeScreen = true
+    private var systemBackCallback: android.window.OnBackInvokedCallback? = null
     private var speechActive = false
     private var speechSettingsButton: TextView? = null
     private var autoSettingsButton: TextView? = null
@@ -94,6 +96,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSystemBackCallback()
         pref = getSharedPreferences("reader", MODE_PRIVATE)
         night = pref.getBoolean("night", false)
         autoFlipSeconds = pref.getInt("auto_flip_seconds", 15).coerceIn(5, 60)
@@ -187,6 +190,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun home() {
+        isHomeScreen = true
         window.decorView.systemUiVisibility = 0
         stopAutoFlip()
         stopSpeech()
@@ -384,6 +388,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun reader() {
+        isHomeScreen = false
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
         controlsVisible = false
         isReadingScreen = true
@@ -900,36 +905,57 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
 
+    private fun bookmarkPrefKey(): String = "bookmarks_" + bookProgressKey()
+
+    private fun readBookBookmarks(): JSONArray = try {
+        JSONArray(pref.getString(bookmarkPrefKey(), "[]") ?: "[]")
+    } catch (_: Exception) { JSONArray() }
+
     private fun showBookmarks() {
-        val options = arrayOf("添加当前页书签", "查看已保存书签")
-        AlertDialog.Builder(this).setTitle("书签").setItems(options) { _, which ->
-            if (which == 0) {
-                val marks = try { JSONArray(pref.getString("bookmarks", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
-                val exists = (0 until marks.length()).any { marks.optJSONObject(it)?.optInt("pos", -1) == pos }
-                if (!exists) marks.put(JSONObject().put("pos", pos).put("label", chapterTitles.getOrNull(chapterOffsets.indexOfLast { it <= pos }) ?: book))
-                pref.edit().putString("bookmarks", marks.toString()).apply()
-                Toast.makeText(this, if (exists) "此处已经有书签" else "已添加书签", Toast.LENGTH_SHORT).show()
-            } else {
-                val marks = try { JSONArray(pref.getString("bookmarks", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
-                if (marks.length() == 0) {
-                    AlertDialog.Builder(this).setMessage("还没有保存书签。").setPositiveButton("确定", null).show()
-                } else {
-                    val labels = (0 until marks.length()).map { i ->
-                        val item = marks.optJSONObject(i) ?: JSONObject()
-                        val at = item.optInt("pos", 0).coerceIn(0, novel.length)
-                        val start = (at - 20).coerceAtLeast(0)
-                        val end = (at + 45).coerceAtMost(novel.length)
-                        item.optString("label", "书签") + " · " + novel.substring(start, end).replace("\n", " ")
-                    }.toTypedArray()
-                    AlertDialog.Builder(this).setTitle("已保存书签").setItems(labels) { _, i ->
-                        pos = marks.optJSONObject(i)?.optInt("pos", 0)?.coerceIn(0, novel.length) ?: 0
-                        pageHistory.clear(); pageHistory.add(pos); drawPage()
-                    }.setNegativeButton("关闭", null).show()
+        val options = arrayOf("添加当前页书签", "查看已保存书签", "清空本书书签")
+        AlertDialog.Builder(this).setTitle("《" + book + "》书签").setItems(options) { _, which ->
+            when (which) {
+                0 -> {
+                    val marks = readBookBookmarks()
+                    val exists = (0 until marks.length()).any { marks.optJSONObject(it)?.optInt("pos", -1) == pos }
+                    if (!exists) marks.put(JSONObject().put("pos", pos)
+                        .put("label", chapterTitles.getOrNull(chapterOffsets.indexOfLast { it <= pos }) ?: book)
+                        .put("created", System.currentTimeMillis()))
+                    pref.edit().putString(bookmarkPrefKey(), marks.toString()).apply()
+                    Toast.makeText(this, if (exists) "此处已经有书签" else "已添加本书书签", Toast.LENGTH_SHORT).show()
+                }
+                1 -> {
+                    val marks = readBookBookmarks()
+                    if (marks.length() == 0) {
+                        AlertDialog.Builder(this).setMessage("本书还没有保存书签。").setPositiveButton("确定", null).show()
+                    } else {
+                        val labels = (0 until marks.length()).map { i ->
+                            val item = marks.optJSONObject(i) ?: JSONObject()
+                            val at = item.optInt("pos", 0).coerceIn(0, novel.length)
+                            val start = (at - 20).coerceAtLeast(0)
+                            val end = (at + 45).coerceAtMost(novel.length)
+                            item.optString("label", "书签") + " · " + novel.substring(start, end).replace("\n", " ")
+                        }.toTypedArray()
+                        AlertDialog.Builder(this).setTitle("本书已保存书签").setItems(labels) { _, i ->
+                            pos = marks.optJSONObject(i)?.optInt("pos", 0)?.coerceIn(0, novel.length) ?: 0
+                            pageHistory.clear()
+                            pageHistory.add(pos)
+                            drawPage()
+                        }.setNegativeButton("关闭", null).show()
+                    }
+                }
+                2 -> {
+                    AlertDialog.Builder(this).setTitle("清空本书书签？")
+                        .setMessage("只会清除《" + book + "》的书签，不影响其他书籍。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("清空") { _, _ ->
+                            pref.edit().remove(bookmarkPrefKey()).apply()
+                            Toast.makeText(this, "本书书签已清空", Toast.LENGTH_SHORT).show()
+                        }.show()
                 }
             }
         }.setNegativeButton("取消", null).show()
     }
-
     private fun searchWholeBook() {
         if (novel.isBlank()) { Toast.makeText(this, "请先打开一本小说", Toast.LENGTH_SHORT).show(); return }
         val input = EditText(this).apply { hint = "输入人名、地名或关键词"; setSingleLine(true) }
@@ -1050,8 +1076,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (novel.isBlank()) return
         val id = libraryId(book, novel)
         val fileName = "library_" + id + ".txt"
-        try { openFileOutput(fileName, MODE_PRIVATE).use { it.write(novel.toByteArray(Charsets.UTF_8)) } }
-        catch (_: Exception) { return }
+        // The content hash is part of the ID. Once written, a book file is immutable;
+        // do not rewrite megabytes of text on every page turn.
+        if (!getFileStreamPath(fileName).exists()) {
+            try { openFileOutput(fileName, MODE_PRIVATE).use { it.write(novel.toByteArray(Charsets.UTF_8)) } }
+            catch (_: Exception) { return }
+        }
         val index = loadLibraryIndex()
         val existing = (0 until index.length()).firstOrNull { index.optJSONObject(it)?.optString("id") == id }
         val item = JSONObject()
@@ -1094,6 +1124,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun showLibrary(historyMode: Boolean) {
+        isHomeScreen = false
         window.decorView.systemUiVisibility = 0
         box.removeAllViews()
         box.addView(textView(if (historyMode) "阅读历史" else "我的书架", 24f, ink(), true).apply { setPadding(0, dp(8), 0, dp(8)) })
@@ -1198,6 +1229,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun webSource(initialUrl: String? = null) {
+        isHomeScreen = false
         window.decorView.systemUiVisibility = 0
         box.removeAllViews()
         box.addView(textView("网页小说 · 智能净化", 23f, ink(), true).apply { setPadding(0, dp(8), 0, dp(8)) })
@@ -1221,6 +1253,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun sourceManager() {
+        isHomeScreen = false
         window.decorView.systemUiVisibility = 0
         box.removeAllViews()
         box.addView(textView("书源管理中心", 23f, ink(), true).apply { setPadding(0, dp(8), 0, dp(6)) })
@@ -1492,6 +1525,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private data class PublicDomainBook(val title: String, val author: String, val id: Int)
 
     private fun online() {
+        isHomeScreen = false
         window.decorView.systemUiVisibility = 0
         box.removeAllViews()
         box.setPadding(dp(18), dp(18), dp(18), dp(12))
@@ -1592,16 +1626,33 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
     }
-    @Deprecated("Deprecated in Android API; delegated here to preserve reader navigation")
-    override fun onBackPressed() {
-        if (isReadingScreen) {
-            stopAutoFlip()
-            stopSpeech()
-            save()
-            home()
-        } else {
-            super.onBackPressed()
+    private fun registerSystemBackCallback() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val callback = android.window.OnBackInvokedCallback { handleBackNavigation() }
+            systemBackCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback
+            )
         }
+    }
+
+    private fun handleBackNavigation() {
+        when {
+            isReadingScreen -> {
+                stopAutoFlip()
+                stopSpeech()
+                save()
+                home()
+            }
+            !isHomeScreen -> home()
+            else -> finish()
+        }
+    }
+
+    @Deprecated("Deprecated in Android API; handled with OnBackInvokedCallback on Android 13+")
+    override fun onBackPressed() {
+        handleBackNavigation()
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
@@ -1650,6 +1701,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            systemBackCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        }
         stopAutoFlip()
         tts?.stop()
         tts?.shutdown()
