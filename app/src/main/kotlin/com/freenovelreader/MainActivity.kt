@@ -53,7 +53,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var night = false
     private var auto = false
     private var autoFlipSeconds = 15
-    private var fontSize = 21f
+    private var fontSize = 20f
     private var paperColor = Color.rgb(218, 207, 183)
     private var textColor = Color.rgb(48, 42, 32)
     private val webChapterUrls = mutableListOf<String>()
@@ -74,6 +74,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val chapterOffsets = mutableListOf<Int>()
     private var speechText = ""
     private var speechOffset = 0
+    private var speechChunkEnd = 0
+    private var speechUtteranceCounter = 0
     private var speechActive = false
     private var speechSettingsButton: TextView? = null
     private var autoSettingsButton: TextView? = null
@@ -93,7 +95,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         night = pref.getBoolean("night", false)
         autoFlipSeconds = pref.getInt("auto_flip_seconds", 15).coerceIn(5, 60)
         speechRate = pref.getFloat("speech_rate", 1.0f).coerceIn(0.6f, 1.6f)
-        fontSize = pref.getFloat("font_size", 19f).coerceIn(16f, 30f)
+        fontSize = pref.getFloat("font_size", 20f).coerceIn(16f, 30f)
         paperColor = pref.getInt("paper_color", Color.rgb(218,207,183))
         textColor = pref.getInt("text_color", Color.rgb(48,42,32))
         currentWebUrl = pref.getString("web_source_url", null)
@@ -385,7 +387,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         startReadingSession()
         box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(4), dp(18), dp(8))
+            setPadding(dp(20), dp(8), dp(20), dp(10))
             setBackgroundColor(pageBackground())
         }
         setContentView(box)
@@ -420,10 +422,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         body = TextView(this).apply {
             textSize = fontSize
             setTextColor(ink())
-            setLineSpacing(dp(10).toFloat(), 1.32f)
+            setLineSpacing(dp(6).toFloat(), 1.18f)
             includeFontPadding = true
             gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(8), dp(18), dp(8), dp(18))
             setOnTouchListener { view, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> { touchDownX = event.x; touchDownY = event.y; true }
@@ -452,7 +454,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         box.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        meter = textView("", 12f, mutedInk()).apply {
+        meter = textView("", 11f, mutedInk()).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(5), 0, dp(8))
         }
@@ -617,7 +619,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pageEnd = calculatePageEnd(pos).coerceAtLeast((pos + 1).coerceAtMost(novel.length))
         body.text = novel.substring(pos, pageEnd)
         val percent = (pos * 100 / novel.length).coerceIn(0, 100)
-        meter.text = "$percent%   ·   左右点按或滑动翻页 · 中间点按显示设置"
+        meter.text = "$percent%  ·  左右翻页  ·  中间轻点打开工具栏"
         save()
     }
 
@@ -702,6 +704,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         tts?.setSpeechRate(speechRate)
         speechText = novel
         speechOffset = pos.coerceIn(0, novel.length)
+        speechChunkEnd = speechOffset
         speechActive = true
         speakNextChunk()
         updateControls()
@@ -713,12 +716,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             updateControls()
             return
         }
-        var end = minOf(speechText.length, speechOffset + 2200)
-        val boundary = speechText.lastIndexOfAny(charArrayOf('。', '！', '？', '\n', '；'), end - 1)
-        if (boundary > speechOffset + 500) end = boundary + 1
+        var end = minOf(speechText.length, speechOffset + 420)
+        val floor = minOf(speechOffset + 120, end)
+        val boundary = speechText.indexOfAny(charArrayOf('。', '！', '？', '；', '，', '\n'), floor)
+        if (boundary in floor until end) end = boundary + 1
         val part = speechText.substring(speechOffset, end).trim()
+        speechChunkEnd = end
         speechOffset = end
-        val result = tts?.speak(part, TextToSpeech.QUEUE_FLUSH, null, "reader-chunk") ?: TextToSpeech.ERROR
+        val utteranceId = "reader-chunk-" + (++speechUtteranceCounter)
+        val result = tts?.speak(part, TextToSpeech.QUEUE_FLUSH, null, utteranceId) ?: TextToSpeech.ERROR
         if (result == TextToSpeech.ERROR) {
             speechActive = false
             updateControls()
@@ -1444,6 +1450,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         ttsOk = status == TextToSpeech.SUCCESS
         if (ttsOk) {
+            tts?.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
             val languageResult = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
             chineseTtsReady = languageResult >= TextToSpeech.LANG_AVAILABLE
             if (!chineseTtsReady) {
@@ -1453,7 +1460,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
             tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) { runOnUiThread { if (speechActive) speakNextChunk() } }
+                override fun onDone(utteranceId: String?) { runOnUiThread { if (speechActive) { pos = speechChunkEnd.coerceIn(0, novel.length); if (pageHistory.isEmpty() || pageHistory.last() != pos) pageHistory.add(pos); save(); if (isReadingScreen) drawPage(); speakNextChunk() } } }
                 override fun onStop(utteranceId: String?, interrupted: Boolean) { runOnUiThread { if (interrupted) { speechActive = false; updateControls() } } }
                 @Deprecated("Deprecated")
                 override fun onError(utteranceId: String?) { runOnUiThread { speechActive = false; updateControls(); Toast.makeText(this@MainActivity, "语音朗读失败，请检查系统语音引擎。", Toast.LENGTH_LONG).show() } }
