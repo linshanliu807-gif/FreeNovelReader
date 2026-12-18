@@ -40,6 +40,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var box: LinearLayout
     private lateinit var body: TextView
     private lateinit var meter: TextView
+    private lateinit var pageSeek: SeekBar
     private lateinit var controls: LinearLayout
     private var controlsVisible = false
     private var touchDownX = 0f
@@ -424,7 +425,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         body = TextView(this).apply {
             textSize = fontSize
             setTextColor(ink())
-            setLineSpacing(dp(6).toFloat(), 1.18f)
+            typeface = Typeface.create("serif", Typeface.NORMAL)
+            setLineSpacing(dp(8).toFloat(), 1.24f)
+            letterSpacing = 0.012f
             includeFontPadding = true
             gravity = Gravity.TOP or Gravity.START
             setPadding(dp(8), dp(18), dp(8), dp(18))
@@ -461,17 +464,42 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(5), 0, dp(8))
         }
         box.addView(meter, LinearLayout.LayoutParams(-1, -2))
-
-        controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setPadding(0, dp(5), 0, dp(4))
+        pageSeek = SeekBar(this).apply {
+            max = 1000
+            progress = if (novel.isEmpty()) 0 else (pos * 1000 / novel.length).coerceIn(0, 1000)
+            progressTintList = android.content.res.ColorStateList.valueOf(accent())
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent())
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(seekBar: SeekBar?) { stopAutoFlip() }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (novel.isNotEmpty()) {
+                        pos = (novel.length.toLong() * (seekBar?.progress ?: 0) / 1000L).toInt()
+                        pageHistory.clear()
+                        pageHistory.add(pos)
+                        drawPage()
+                    }
+                }
+            })
         }
-        compactAction(controls, "目录") { showChapterDialog() }
-        compactAction(controls, "搜索全文") { searchWholeBook() }
-        compactAction(controls, "书签") { showBookmarks() }
-        compactAction(controls, "设置") { showReaderSettings() }
+        box.addView(pageSeek, LinearLayout.LayoutParams(-1, dp(28)))
+        controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(3))
+        }
+        val primaryTools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        compactAction(primaryTools, "目录") { showChapterDialog() }
+        compactAction(primaryTools, "搜索") { searchWholeBook() }
+        compactAction(primaryTools, "书签") { showBookmarks() }
+        compactAction(primaryTools, "设置") { showReaderSettings() }
+        val quickTools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        compactAction(quickTools, "上一章") { jumpChapter(-1) }
+        compactAction(quickTools, "下一章") { jumpChapter(1) }
+        compactAction(quickTools, "A−") { changeFont(-1f) }
+        compactAction(quickTools, "A+") { changeFont(1f) }
+        controls.addView(primaryTools)
+        controls.addView(quickTools)
         box.addView(controls, LinearLayout.LayoutParams(-1, -2))
         body.post { drawPage() }
     }
@@ -621,7 +649,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         pageEnd = calculatePageEnd(pos).coerceAtLeast((pos + 1).coerceAtMost(novel.length))
         body.text = novel.substring(pos, pageEnd)
         val percent = (pos * 100 / novel.length).coerceIn(0, 100)
-        meter.text = "$percent%  ·  左右翻页  ·  中间轻点打开工具栏"
+        meter.text = "$percent%  ·  左右滑动翻页  ·  中间轻点打开工具栏"
+        if (::pageSeek.isInitialized) pageSeek.progress = (pos.toLong() * 1000L / novel.length).toInt().coerceIn(0, 1000)
         save()
     }
 
@@ -692,6 +721,30 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun jumpChapter(delta: Int) {
+        if (currentWebUrl != null && webChapterUrls.size > 1) {
+            val current = webChapterUrls.indexOf(currentWebUrl)
+            val target = (current + delta).coerceIn(0, webChapterUrls.lastIndex)
+            if (current >= 0 && target != current) loadWebChapter(webChapterUrls[target])
+            else Toast.makeText(this, "已经是本书的边界章节", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (chapterOffsets.isEmpty()) {
+            Toast.makeText(this, "这本书暂时没有识别到章节目录", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val current = chapterOffsets.indexOfLast { it <= pos }.let { if (it < 0) 0 else it }
+        val target = (current + delta).coerceIn(0, chapterOffsets.lastIndex)
+        if (target == current) {
+            Toast.makeText(this, "已经是本书的边界章节", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pos = chapterOffsets[target].coerceIn(0, novel.length)
+        pageHistory.clear()
+        pageHistory.add(pos)
+        drawPage()
+    }
+
     private fun chooseAutoFlipSpeed() {
         val values = intArrayOf(5, 8, 10, 15, 20, 30, 45, 60)
         val labels = values.map { "$it 秒" }.toTypedArray()
@@ -746,8 +799,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             updateControls()
             return
         }
-        var end = minOf(speechLimit, speechOffset + 420)
-        val floor = minOf(speechOffset + 120, end)
+        var end = minOf(speechLimit, speechOffset + 220)
+        val floor = minOf(speechOffset + 70, end)
         val boundary = speechText.indexOfAny(charArrayOf('。', '！', '？', '；', '，', '\n'), floor)
         if (boundary in floor until end) end = boundary + 1
         val part = speechText.substring(speechOffset, end).trim()
