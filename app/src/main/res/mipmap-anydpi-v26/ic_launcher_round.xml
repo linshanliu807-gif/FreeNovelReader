@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/white"/>
-    <foreground android:drawable="@mipmap/ic_launcher_photo_foreground"/>
+    <background android:drawable="@color/reader_icon_background"/>
+    <foreground android:drawable="@drawable/ic_reader_icon"/>
+    <monochrome android:drawable="@drawable/ic_reader_icon"/>
 </adaptive-icon>

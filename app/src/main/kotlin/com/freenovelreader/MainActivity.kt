@@ -77,6 +77,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speechChunkEnd = 0
     private var speechLimit = 0
     private var speechUtteranceCounter = 0
+    private var pageAnimating = false
     private var speechActive = false
     private var speechSettingsButton: TextView? = null
     private var autoSettingsButton: TextView? = null
@@ -643,25 +644,52 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             loadNextWebChapter()
             return
         }
-        pos = next
-        if (pageHistory.isEmpty() || pageHistory.last() != pos) pageHistory.add(pos)
-        drawPage()
+        animatePageTurn(true) {
+            pos = next
+            if (pageHistory.isEmpty() || pageHistory.last() != pos) pageHistory.add(pos)
+            drawPage()
+        }
+    }
+
+    private fun animatePageTurn(forward: Boolean, changePage: () -> Unit) {
+        if (pageAnimating || !::body.isInitialized || body.width <= 0) {
+            if (!pageAnimating) changePage()
+            return
+        }
+        pageAnimating = true
+        body.animate().cancel()
+        body.pivotX = if (forward) body.width.toFloat() else 0f
+        body.pivotY = body.height / 2f
+        body.cameraDistance = 14000f * resources.displayMetrics.density
+        body.animate().rotationY(if (forward) -68f else 68f).alpha(0.92f)
+            .translationX(if (forward) -dp(10).toFloat() else dp(10).toFloat())
+            .setDuration(190L).withEndAction {
+                changePage()
+                body.rotationY = if (forward) 68f else -68f
+                body.pivotX = if (forward) 0f else body.width.toFloat()
+                body.translationX = if (forward) dp(10).toFloat() else -dp(10).toFloat()
+                body.animate().rotationY(0f).alpha(1f).translationX(0f)
+                    .setDuration(210L).withEndAction { pageAnimating = false }.start()
+            }.start()
     }
 
     private fun previousPage() {
-        if (pageHistory.size > 1) {
+        val target = if (pageHistory.size > 1) {
             pageHistory.removeAt(pageHistory.lastIndex)
-            pos = pageHistory.last()
+            pageHistory.last()
         } else if (pos > 0) {
-            // Fallback for progress saved by an older app version without page history.
-            pos = (pos - 1200).coerceAtLeast(0)
-            pageHistory.clear()
-            pageHistory.add(pos)
+            (pos - 1200).coerceAtLeast(0).also {
+                pageHistory.clear()
+                pageHistory.add(it)
+            }
         } else {
             Toast.makeText(this, "已经是第一页", Toast.LENGTH_SHORT).show()
             return
         }
-        drawPage()
+        animatePageTurn(false) {
+            pos = target
+            drawPage()
+        }
     }
 
     private fun chooseAutoFlipSpeed() {
@@ -1408,47 +1436,109 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         return title to text.trim()
     }
 
+    private data class PublicDomainBook(val title: String, val author: String, val id: Int)
+
     private fun online() {
+        window.decorView.systemUiVisibility = 0
         box.removeAllViews()
-        box.addView(textView("在线书架 · 公版书目", 21f, ink(), true).apply {
-            setPadding(0, dp(8), 0, dp(15))
+        box.setPadding(dp(18), dp(18), dp(18), dp(12))
+        box.addView(textView("公版名著书架", 24f, ink(), true).apply { setPadding(0, dp(4), 0, dp(6)) })
+        box.addView(textView("免费阅读 · 下载后加入我的书架 · 中文原文", 13f, mutedInk()).apply { setPadding(0, 0, 0, dp(14)) })
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(list)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val catalog = listOf(
+            PublicDomainBook("西游记", "吴承恩 · 中文原文", 23962),
+            PublicDomainBook("三国志演义", "罗贯中 · 中文原文", 23950),
+            PublicDomainBook("水浒传", "施耐庵 · 中文原文", 23863),
+            PublicDomainBook("红楼梦", "曹雪芹 · 中文原文", 24264),
+            PublicDomainBook("儒林外史", "吴敬梓 · 中文原文", 24032),
+            PublicDomainBook("聊斋志异", "蒲松龄 · 中文原文", 51828),
+            PublicDomainBook("镜花缘", "李汝珍 · 中文原文", 25377)
+        )
+        list.addView(textView("中国古典名著", 17f, ink(), true).apply { setPadding(0, dp(4), 0, dp(10)) })
+        catalog.forEach { item ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(15), dp(13), dp(15), dp(12))
+                background = rounded(if (night) Color.rgb(39, 41, 46) else Color.WHITE, 14)
+            }
+            card.addView(textView(item.title, 17f, ink(), true))
+            card.addView(textView(item.author + " · Project Gutenberg 公版文本", 12f, mutedInk()).apply { setPadding(0, dp(4), 0, dp(7)) })
+            card.addView(textView("下载并开始阅读  ›", 13f, accent(), true).apply {
+                setPadding(0, dp(5), 0, dp(2))
+                setOnClickListener { downloadClassic(item) }
+            })
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+        }
+        list.addView(textView("说明：书籍来自 Project Gutenberg，提供公版原文。部分作品使用繁体字版本；下载需要网络连接。", 12f, mutedInk()).apply {
+            setPadding(dp(3), dp(8), dp(3), dp(12))
         })
-        box.addView(textView("正在加载书目…", 14f, mutedInk()))
+        action(box, "返回首页") { home() }
+    }
+
+    private fun downloadClassic(item: PublicDomainBook) {
+        Toast.makeText(this, "正在下载《" + item.title + "》，请稍候…", Toast.LENGTH_SHORT).show()
         thread {
             try {
-                val connection = java.net.URL("https://gutendex.com/books/?page=1")
-                    .openConnection() as java.net.HttpURLConnection
-                connection.connectTimeout = 12000
-                connection.readTimeout = 12000
-                val json = JSONObject(BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() })
-                connection.disconnect()
-                val results = json.getJSONArray("results")
-                val books = (0 until minOf(results.length(), 25)).map { results.getJSONObject(it) }
-                runOnUiThread {
-                    box.removeAllViews()
-                    box.addView(textView("在线书架 · 公版书目", 21f, ink(), true).apply {
-                        setPadding(0, dp(8), 0, dp(15))
-                    })
-                    books.forEach { item ->
-                        val authors = item.optJSONArray("authors")
-                        val author = if (authors != null && authors.length() > 0)
-                            authors.getJSONObject(0).optString("name") else "作者未知"
-                        action(box, item.optString("title") + "\n" + author) {
-                            Toast.makeText(this, "当前版本仅展示公版书目，在线下载功能尚未开放。", Toast.LENGTH_LONG).show()
+                val urls = listOf(
+                    "https://www.gutenberg.org/cache/epub/" + item.id + "/pg" + item.id + ".txt",
+                    "https://www.gutenberg.org/cache/epub/" + item.id + "/pg" + item.id + "-0.txt",
+                    "https://www.gutenberg.org/cache/epub/" + item.id + "/pg" + item.id + "-images.txt"
+                )
+                var raw: String? = null
+                var lastError: Exception? = null
+                for (address in urls) {
+                    var connection: java.net.HttpURLConnection? = null
+                    try {
+                        connection = java.net.URL(address).openConnection() as java.net.HttpURLConnection
+                        connection.connectTimeout = 12000
+                        connection.readTimeout = 25000
+                        connection.instanceFollowRedirects = true
+                        connection.setRequestProperty("User-Agent", "FreeNovelReader/1.16 Android")
+                        if (connection.responseCode == 200) {
+                            raw = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            if (!raw.isNullOrBlank()) break
                         }
+                    } catch (e: Exception) {
+                        lastError = e
+                    } finally {
+                        connection?.disconnect()
                     }
-                    action(box, "返回书架") { home() }
                 }
-            } catch (_: Exception) {
+                val source = raw ?: throw (lastError ?: IllegalStateException("公版文本暂时无法连接，请稍后重试"))
+                val cleaned = source
+                    .replace(Regex("(?is)^.*?\\*\\*\\* START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\\n]*\\n"), "")
+                    .replace(Regex("(?is)\\n\\s*\\*\\*\\* END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK.*$"), "")
+                    .trim()
+                if (cleaned.length < 500) throw IllegalStateException("下载内容不完整，请稍后重试")
                 runOnUiThread {
-                    box.removeAllViews()
-                    box.addView(textView("在线书目加载失败，请检查网络连接。", 14f, mutedInk()))
-                    action(box, "返回书架") { home() }
+                    book = item.title
+                    novel = cleaned.replace("\\r\\n", "\\n").replace('\\r', '\\n')
+                    currentWebUrl = null
+                    webDirectoryUrl = null
+                    webChapterUrls.clear()
+                    webChapterNames.clear()
+                    buildTextChapters(novel)
+                    saveChapterIndex()
+                    pos = 0
+                    pageEnd = 0
+                    pageHistory.clear()
+                    pageHistory.add(0)
+                    pref.edit().putString("novel", novel).remove("web_source_url")
+                        .remove("web_directory_url").remove("web_chapters").apply()
+                    save()
+                    reader()
+                    Toast.makeText(this, "《" + item.title + "》已下载并加入书架", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "下载失败：" + (e.message ?: "网络连接失败"), Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
-
     override fun onInit(status: Int) {
         ttsOk = status == TextToSpeech.SUCCESS
         if (ttsOk) {
