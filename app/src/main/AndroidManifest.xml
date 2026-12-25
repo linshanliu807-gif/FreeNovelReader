@@ -7,8 +7,8 @@
  <uses-permission android:name="android.permission.INTERNET"/>
  <application
   android:label="免费小说阅读器"
-  android:icon="@mipmap/ic_launcher_photo"
-  android:roundIcon="@mipmap/ic_launcher_photo_round"
+  android:icon="@mipmap/ic_launcher_photo_art"
+  android:roundIcon="@mipmap/ic_launcher_photo_art"
   android:theme="@android:style/Theme.Material.Light.NoActionBar">
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter>
